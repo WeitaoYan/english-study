@@ -699,8 +699,8 @@ onMounted(async () => {
                 </div>
               </td>
               <td>
-                <div class="flex max-w-[180px] flex-wrap gap-1">
-                  <span v-for="unit in word.units" :key="unit" class="chip !px-2 !py-0.5 !text-[9px]">{{ unit }}</span>
+                <div class="flex max-w-[300px] flex-wrap gap-1">
+                  <span v-for="unit in word.units" :key="unit" class="chip whitespace-nowrap !px-2 !py-0.5 !text-[9px]">{{ unit }}</span>
                   <span v-if="!word.units.length" class="text-[10px] text-muted">未关联</span>
                 </div>
               </td>

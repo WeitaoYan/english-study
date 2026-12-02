@@ -26,7 +26,7 @@ const ADMIN_WORD_COLUMNS = `
     WHERE wi.word_id = w.id ORDER BY wi.created_at DESC LIMIT 1) AS image_status,
   (SELECT wa.audio_url FROM word_audio wa
     WHERE wa.word_id = w.id ORDER BY wa.created_at DESC LIMIT 1) AS audio_url,
-  (SELECT GROUP_CONCAT(t.name || ' · ' || u.unit_name, '｜') FROM unit_word uw
+  (SELECT GROUP_CONCAT(t.version || ' · ' || t.grade || t.semester || ' · ' || u.unit_name, '｜') FROM unit_word uw
     JOIN unit u ON u.id = uw.unit_id
     JOIN textbook t ON t.id = u.textbook_id WHERE uw.word_id = w.id) AS unit_names
 `

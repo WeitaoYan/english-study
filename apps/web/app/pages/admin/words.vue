@@ -683,7 +683,7 @@ onMounted(async () => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="word in words" :key="word.id">
+            <tr v-for="word in words" :key="word.id" class="even:bg-paper-deep/30">
               <td>
                 <div class="flex items-center gap-3">
                   <div class="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg border border-line bg-paper">

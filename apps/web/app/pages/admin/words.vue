@@ -673,13 +673,13 @@ onMounted(async () => {
         <table class="data-table">
           <thead>
             <tr>
-              <th>单词</th>
-              <th>单元</th>
-              <th>图片</th>
-              <th>音频</th>
-              <th>难度</th>
-              <th>状态</th>
-              <th class="text-right">操作</th>
+              <th class="whitespace-nowrap">单词</th>
+              <th class="whitespace-nowrap">单元</th>
+              <th class="whitespace-nowrap">图片</th>
+              <th class="whitespace-nowrap">音频</th>
+              <th class="whitespace-nowrap">难度</th>
+              <th class="whitespace-nowrap">状态</th>
+              <th class="whitespace-nowrap text-right">操作</th>
             </tr>
           </thead>
           <tbody>

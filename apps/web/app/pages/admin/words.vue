@@ -704,7 +704,7 @@ onMounted(async () => {
                   <span v-if="!word.units.length" class="text-[10px] text-muted">未关联</span>
                 </div>
               </td>
-              <td>
+              <td class="whitespace-nowrap">
                 <div class="flex items-center gap-1">
                   <span v-if="word.imageUrl && word.imageStatus === 'approved'" class="chip-forest !py-0.5">
                     <ImageIcon :size="10" /> 已通过
@@ -717,7 +717,7 @@ onMounted(async () => {
                   </button>
                 </div>
               </td>
-              <td>
+              <td class="whitespace-nowrap">
                 <div class="flex items-center gap-1">
                   <button
                     v-if="word.audioUrl"
@@ -733,15 +733,15 @@ onMounted(async () => {
                   </button>
                 </div>
               </td>
-              <td>
+              <td class="whitespace-nowrap">
                 <span class="text-xs">{{ word.difficulty }} 级</span>
               </td>
-              <td>
+              <td class="whitespace-nowrap">
                 <span :class="word.enabled ? 'chip-forest' : 'chip-danger'" class="!py-0.5">
                   {{ word.enabled ? '启用' : '停用' }}
                 </span>
               </td>
-              <td>
+              <td class="whitespace-nowrap">
                 <div class="flex items-center justify-end gap-1">
                   <button class="btn-ghost btn-sm" @click="openEdit(word)">
                     <Pencil :size="13" />

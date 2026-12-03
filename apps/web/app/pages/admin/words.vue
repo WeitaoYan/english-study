@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -196,6 +197,24 @@ async function switchAudio(candidate: AudioCandidate) {
     toast.error(errorMessage(error, '更换失败'))
   } finally {
     switchingUrl.value = ''
+  }
+}
+
+const generatingAi = ref(false)
+
+async function generateAiAudio() {
+  if (!audioWord.value || generatingAi.value) return
+  generatingAi.value = true
+  try {
+    const result = await api.post<{ data: WordAudioInfo }>(`/admin/words/${audioWord.value.id}/audio/generate-ai`, {})
+    audioInfo.value = result.data
+    const row = words.value.find((w) => w.id === audioWord.value!.id)
+    if (row) row.audioUrl = result.data.audioUrl
+    toast.success('AI 录音已生成并设为当前录音')
+  } catch (error) {
+    toast.error(errorMessage(error, 'AI 生成失败'))
+  } finally {
+    generatingAi.value = false
   }
 }
 
@@ -950,6 +969,24 @@ onMounted(async () => {
           <p v-if="confirmInvalidate" class="mt-2 text-[10px] leading-relaxed text-danger">
             下架后听音题不再出这个词、播放按钮消失；R2 里的文件保留，随时可以重新换源恢复。
           </p>
+        </section>
+
+        <section>
+          <p class="eyebrow">AI 生成</p>
+          <div class="mt-2 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-paper/70 px-4 py-3.5">
+            <span class="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-white text-muted">
+              <Sparkles :size="15" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium text-ink">用 AI 生成一段发音</p>
+              <p class="mt-0.5 text-[10px] leading-relaxed text-muted">适合词典里找不到录音的短语和句子；生成后直接设为当前录音。</p>
+            </div>
+            <button class="btn-primary btn-sm" :disabled="generatingAi" @click="generateAiAudio">
+              <Loader2 v-if="generatingAi" :size="13" class="animate-spin" />
+              <Sparkles v-else :size="13" />
+              {{ generatingAi ? '生成中…' : 'AI 生成' }}
+            </button>
+          </div>
         </section>
 
         <section>

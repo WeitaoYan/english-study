@@ -727,7 +727,7 @@ parent.get('/children/:id/recent-answers', async (c) => {
        pr.is_correct, pr.answered_at,
        w.id AS word_id, w.spelling, w.chinese_def, w.phonetic,
        (SELECT wi.image_url FROM word_image wi WHERE wi.word_id = w.id AND wi.status = 'approved' ORDER BY wi.created_at DESC LIMIT 1) AS image_url,
-       (SELECT wa.audio_url FROM word_audio wa WHERE wa.word_id = w.id ORDER BY wa.created_at DESC LIMIT 1) AS audio_url,
+       (SELECT wa.audio_url FROM word_audio wa WHERE wa.word_id = w.id AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1) AS audio_url,
        ps.mode AS session_mode
      FROM practice_record pr
      JOIN practice_session ps ON ps.id = pr.session_id

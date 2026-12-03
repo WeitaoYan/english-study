@@ -25,7 +25,7 @@ const ADMIN_WORD_COLUMNS = `
   (SELECT wi.status FROM word_image wi
     WHERE wi.word_id = w.id ORDER BY wi.created_at DESC LIMIT 1) AS image_status,
   (SELECT wa.audio_url FROM word_audio wa
-    WHERE wa.word_id = w.id ORDER BY wa.created_at DESC LIMIT 1) AS audio_url,
+    WHERE wa.word_id = w.id AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1) AS audio_url,
   (SELECT GROUP_CONCAT(t.version || ' · ' || t.grade || t.semester || ' · ' || u.unit_name, '｜') FROM unit_word uw
     JOIN unit u ON u.id = uw.unit_id
     JOIN textbook t ON t.id = u.textbook_id WHERE uw.word_id = w.id) AS unit_names
@@ -797,11 +797,11 @@ admin.get('/words/:id/images', async (c) => {
 
 // ---- 单词音频：当前音频 / 备选录音 / 更换 / 标记无效 ----
 
-// 单词当前音频（最新一条 word_audio 记录，没有则为 null）。
+// 单词当前音频（最新一条已通过的 word_audio 记录，没有则为 null；待审的不算）。
 admin.get('/words/:id/audio', async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT audio_url, pronunciation_type, source, created_at FROM word_audio
-     WHERE word_id = ? ORDER BY created_at DESC LIMIT 1`,
+     WHERE word_id = ? AND status = 'approved' ORDER BY created_at DESC LIMIT 1`,
   ).bind(c.req.param('id')).first<{
     audio_url: string
     pronunciation_type: string
@@ -863,22 +863,29 @@ admin.post('/words/:id/audio/switch', async (c) => {
   }
   await c.env.IMAGES.put(`audio/${wordId}.mp3`, buf, { httpMetadata: { contentType: 'audio/mpeg' } })
   const current = await c.env.DB.prepare(
-    'SELECT id, audio_url FROM word_audio WHERE word_id = ? ORDER BY created_at DESC LIMIT 1',
+    'SELECT id, audio_url FROM word_audio WHERE word_id = ? AND status = \'approved\' ORDER BY created_at DESC LIMIT 1',
   ).bind(wordId).first<{ id: string; audio_url: string }>()
   const versionMatch = current?.audio_url?.match(/[?&]v=(\d+)/)
   const version = (versionMatch ? parseInt(versionMatch[1], 10) : 1) + 1
   const origin = new URL(c.req.url).origin
   const audioUrl = `${origin}/api/audio/${wordId}?v=${version}`
   const now = nowIso()
+  let rowId: string
   if (current) {
     await c.env.DB.prepare(
-      'UPDATE word_audio SET audio_url = ?, pronunciation_type = ?, source = ?, created_at = ? WHERE id = ?',
+      'UPDATE word_audio SET audio_url = ?, pronunciation_type = ?, source = ?, status = \'approved\', created_at = ? WHERE id = ?',
     ).bind(audioUrl, body.pronunciationType, body.source, now, current.id).run()
+    rowId = current.id
   } else {
+    rowId = uuid('wa')
     await c.env.DB.prepare(
-      'INSERT INTO word_audio (id, word_id, audio_url, pronunciation_type, source, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).bind(uuid('wa'), wordId, audioUrl, body.pronunciationType, body.source, now).run()
+      'INSERT INTO word_audio (id, word_id, audio_url, pronunciation_type, source, status, created_at) VALUES (?, ?, ?, ?, ?, \'approved\', ?)',
+    ).bind(rowId, wordId, audioUrl, body.pronunciationType, body.source, now).run()
   }
+  // 管理员手动换了源，同词的其他待审 AI 音频作废（不再出现在审批列表里）。
+  await c.env.DB.prepare(
+    'UPDATE word_audio SET status = \'rejected\', reviewed_at = ? WHERE word_id = ? AND status = \'pending\' AND id <> ?',
+  ).bind(now, wordId, rowId).run()
   return c.json({ data: { audioUrl, pronunciationType: body.pronunciationType, source: body.source, createdAt: now } })
 })
 
@@ -891,6 +898,225 @@ admin.delete('/words/:id/audio', async (c) => {
   await c.env.DB.prepare('DELETE FROM word_audio WHERE word_id = ?').bind(wordId).run()
   return c.json({ ok: true })
 })
+
+// ---- AI 音频审批：待审列表 / 单张审核 / 批量审核 ----
+// 与图片审核同款语义：status 待审 pending，通过 approved，驳回 rejected。
+// 只有 approved 的行才会用于出题与播放（audioUrl 子查询与 /api/audio 路由都只认 approved）。
+
+// 待审/已通过/已驳回音频列表（默认待审），可按单元筛选。
+admin.get('/audio/pending', async (c) => {
+  const status = c.req.query('status') || 'pending'
+  if (!['pending', 'approved', 'rejected'].includes(status)) {
+    return c.json({ error: '状态无效' }, 400)
+  }
+  const unitId = c.req.query('unitId') || ''
+  const limit = Math.min(Math.max(parseInt(c.req.query('limit') || '200', 10) || 200, 1), 500)
+  const origin = new URL(c.req.url).origin
+  const { results } = await c.env.DB.prepare(
+    `SELECT wa.id, wa.word_id, wa.audio_url, wa.pronunciation_type, wa.source, wa.status,
+       wa.review_note, wa.created_at, wa.reviewed_at,
+       w.spelling, w.chinese_def, w.phonetic
+     FROM word_audio wa JOIN word w ON w.id = wa.word_id
+     WHERE wa.status = ?${unitId ? ' AND EXISTS (SELECT 1 FROM unit_word uw WHERE uw.word_id = wa.word_id AND uw.unit_id = ? AND uw.enabled = 1)' : ''}
+     ORDER BY wa.created_at DESC LIMIT ?`,
+  ).bind(...(unitId ? [status, unitId, limit] : [status, limit])).all<{
+    id: string
+    word_id: string
+    audio_url: string
+    pronunciation_type: string
+    source: string | null
+    status: string
+    review_note: string | null
+    created_at: string
+    reviewed_at: string | null
+    spelling: string
+    chinese_def: string
+    phonetic: string | null
+  }>()
+  return c.json({
+    data: (results || []).map((row) => ({
+      id: row.id,
+      wordId: row.word_id,
+      spelling: row.spelling,
+      chineseDef: row.chinese_def,
+      phonetic: row.phonetic,
+      audioUrl: row.audio_url,
+      reviewUrl: `${origin}/api/audio/review/${row.word_id}`,
+      pronunciationType: row.pronunciation_type,
+      source: row.source,
+      status: row.status,
+      reviewNote: row.review_note,
+      createdAt: row.created_at,
+      reviewedAt: row.reviewed_at,
+    })),
+  })
+})
+
+// 单张审核：通过或驳回一条待审音频。
+admin.patch('/audio/:id', async (c) => {
+  const body = await parseBody(c, z.object({
+    status: z.enum(['approved', 'rejected']),
+    note: z.string().max(300).optional(),
+  }))
+  const row = await c.env.DB.prepare(
+    'SELECT id, word_id, status FROM word_audio WHERE id = ?',
+  ).bind(c.req.param('id')).first<{ id: string; word_id: string; status: string }>()
+  if (!row) return c.json({ error: '音频不存在' }, 404)
+  if (row.status !== 'pending') return c.json({ error: '该音频已审核过' }, 400)
+  const now = nowIso()
+  if (body.status === 'approved') {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE word_audio SET status = 'replaced'
+         WHERE word_id = ? AND id <> ? AND status = 'approved'`,
+      ).bind(row.word_id, row.id),
+      c.env.DB.prepare(
+        `UPDATE word_audio SET status = 'approved', review_note = ?, reviewed_at = ?
+         WHERE id = ?`,
+      ).bind(body.note || null, now, row.id),
+    ])
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE word_audio SET status = 'rejected', review_note = ?, reviewed_at = ?
+       WHERE id = ?`,
+    ).bind(body.note || null, now, row.id).run()
+  }
+  return c.json({ ok: true })
+})
+
+// 批量审核：一次通过/驳回一批待审音频，语义与单张 PATCH /audio/:id 完全一致。
+// 只处理当前仍为 pending 的行，重复提交不会重复生效；ids 最多 200 个。
+admin.post('/audio/batch-review', async (c) => {
+  const body = await parseBody(c, z.object({
+    ids: z.array(z.string().min(1)).min(1).max(200),
+    status: z.enum(['approved', 'rejected']),
+    note: z.string().max(300).optional(),
+  }))
+  const rows: { id: string; word_id: string }[] = []
+  const ID_CHUNK = 100
+  for (let i = 0; i < body.ids.length; i += ID_CHUNK) {
+    const chunk = body.ids.slice(i, i + ID_CHUNK)
+    const placeholders = chunk.map(() => '?').join(',')
+    const { results } = await c.env.DB.prepare(
+      `SELECT id, word_id FROM word_audio
+       WHERE id IN (${placeholders}) AND status = 'pending'`,
+    ).bind(...chunk).all<{ id: string; word_id: string }>()
+    rows.push(...(results || []))
+  }
+  if (!rows.length) return c.json({ ok: true, updated: 0, words: 0 })
+  const now = nowIso()
+  const CHUNK = 25
+  if (body.status === 'approved') {
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK)
+      const statements = []
+      for (const row of chunk) {
+        statements.push(
+          c.env.DB.prepare(
+            `UPDATE word_audio SET status = 'replaced'
+             WHERE word_id = ? AND id <> ? AND status = 'approved'`,
+          ).bind(row.word_id, row.id),
+          c.env.DB.prepare(
+            `UPDATE word_audio SET status = 'approved', review_note = ?, reviewed_at = ?
+             WHERE id = ?`,
+          ).bind(body.note || null, now, row.id),
+        )
+      }
+      await c.env.DB.batch(statements)
+    }
+  } else {
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK)
+      const statements = chunk.map((row) => c.env.DB.prepare(
+        `UPDATE word_audio SET status = 'rejected', review_note = ?, reviewed_at = ?
+         WHERE id = ?`,
+      ).bind(body.note || null, now, row.id))
+      await c.env.DB.batch(statements)
+    }
+  }
+  return c.json({ ok: true, updated: rows.length, words: new Set(rows.map((row) => row.word_id)).size })
+})
+
+// AI 生成音频：给指定单词用 Workers AI（MeloTTS）生成一段英文发音，
+// 覆盖 R2 文件并直接设为已通过（管理员在换源弹窗里主动点的，等同于当场拍板）。
+// 拼写里的 "..." 占位符读不出来，先替换为空格再生成。
+admin.post('/words/:id/audio/generate-ai', async (c) => {
+  const wordId = c.req.param('id')
+  const word = await c.env.DB.prepare(
+    'SELECT id, spelling FROM word WHERE id = ?',
+  ).bind(wordId).first<{ id: string; spelling: string }>()
+  if (!word) return c.json({ error: '单词不存在' }, 404)
+  if (!c.env.AI) return c.json({ error: 'AI 生成未启用，请先在 wrangler.jsonc 配置 AI 绑定' }, 503)
+  if (!c.env.IMAGES) return c.json({ error: '音频存储未配置' }, 503)
+  const text = word.spelling.replace(/\s*\.\.\.\s*/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!text) return c.json({ error: '拼写为空，无法生成' }, 400)
+  let audioBuf: ArrayBuffer
+  try {
+    const result = await c.env.AI.run('@cf/myshell-ai/melotts', { prompt: text, lang: 'en' }) as unknown
+    audioBuf = decodeMelottsAudio(result)
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : 'AI 生成失败' }, 502)
+  }
+  if (!audioBuf || audioBuf.byteLength < 1000) {
+    return c.json({ error: 'AI 生成的音频为空或过短' }, 502)
+  }
+  await c.env.IMAGES.put(`audio/${wordId}.mp3`, audioBuf, { httpMetadata: { contentType: 'audio/mpeg' } })
+  const current = await c.env.DB.prepare(
+    'SELECT id, audio_url FROM word_audio WHERE word_id = ? AND status = \'approved\' ORDER BY created_at DESC LIMIT 1',
+  ).bind(wordId).first<{ id: string; audio_url: string }>()
+  const versionMatch = current?.audio_url?.match(/[?&]v=(\d+)/)
+  const version = (versionMatch ? parseInt(versionMatch[1], 10) : 1) + 1
+  const origin = new URL(c.req.url).origin
+  const audioUrl = `${origin}/api/audio/${wordId}?v=${version}`
+  const now = nowIso()
+  let rowId: string
+  if (current) {
+    await c.env.DB.prepare(
+      'UPDATE word_audio SET audio_url = ?, pronunciation_type = ?, source = ?, status = \'approved\', created_at = ? WHERE id = ?',
+    ).bind(audioUrl, 'us', 'ai-tts', now, current.id).run()
+    rowId = current.id
+  } else {
+    rowId = uuid('wa')
+    await c.env.DB.prepare(
+      'INSERT INTO word_audio (id, word_id, audio_url, pronunciation_type, source, status, created_at) VALUES (?, ?, ?, ?, \'us\', \'ai-tts\', \'approved\', ?)',
+    ).bind(rowId, wordId, audioUrl, now).run()
+  }
+  await c.env.DB.prepare(
+    'UPDATE word_audio SET status = \'rejected\', reviewed_at = ? WHERE word_id = ? AND status = \'pending\' AND id <> ?',
+  ).bind(now, wordId, rowId).run()
+  return c.json({ data: { audioUrl, pronunciationType: 'us', source: 'ai-tts', createdAt: now } })
+})
+
+// MeloTTS 返回格式兼容：可能是 { audio: base64 }、{ audio: number[] }、
+// ArrayBuffer/Uint8Array 直出，或 { result: ... } 包一层。统一解成 ArrayBuffer。
+function decodeMelottsAudio(result: unknown): ArrayBuffer {
+  const unwrap = (v: unknown): unknown => {
+    if (v && typeof v === 'object' && 'result' in (v as Record<string, unknown>)) {
+      return (v as Record<string, unknown>).result
+    }
+    return v
+  }
+  const data = unwrap(result)
+  if (data instanceof ArrayBuffer) return data
+  if (data instanceof Uint8Array) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+  if (data && typeof data === 'object') {
+    const audio = (data as Record<string, unknown>).audio
+    if (typeof audio === 'string') {
+      const bin = atob(audio)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      return bytes.buffer
+    }
+    if (Array.isArray(audio)) return new Uint8Array(audio as number[]).buffer
+  }
+  if (typeof data === 'string') {
+    const bin = atob(data)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return bytes.buffer
+  }
+  throw new Error('AI 返回的音频格式无法解析')
+}
 
 // ---- 单词配图：当前配图 / 备选图片 / 更换 / 标记无效 ----
 // 与音频换源同款交互：管理端先看当前图，再从四路备选（Twemoji 卡通 /

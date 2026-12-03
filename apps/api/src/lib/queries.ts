@@ -34,7 +34,7 @@ export const WORD_COLUMNS = `
     SELECT 1 FROM word_image wi2 WHERE wi2.word_id = w.id AND wi2.status = 'approved'
   ) THEN 'approved' ELSE NULL END AS image_status,
   (SELECT wa.audio_url FROM word_audio wa
-    WHERE wa.word_id = w.id ORDER BY wa.created_at DESC LIMIT 1) AS audio_url
+    WHERE wa.word_id = w.id AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1) AS audio_url
 `
 
 export const MASTERY_COLUMNS = `
@@ -159,7 +159,7 @@ export async function getUnitWordsVersion(
 ): Promise<{ version: string; wordCount: number }> {
   const { results } = await env.DB.prepare(
     `SELECT w.id, w.updated_at,
-       (SELECT MAX(wa.created_at) FROM word_audio wa WHERE wa.word_id = w.id) AS audio_at,
+       (SELECT MAX(wa.created_at) FROM word_audio wa WHERE wa.word_id = w.id AND wa.status = 'approved') AS audio_at,
        (SELECT MAX(wi.created_at) FROM word_image wi WHERE wi.word_id = w.id AND wi.status = 'approved') AS image_at,
        (SELECT MAX(wi.reviewed_at) FROM word_image wi WHERE wi.word_id = w.id AND wi.status = 'approved') AS image_reviewed_at
      FROM unit_word uw JOIN word w ON w.id = uw.word_id

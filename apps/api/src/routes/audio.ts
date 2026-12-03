@@ -6,10 +6,33 @@ import type { AppEnv } from '../types'
 
 const audio = new Hono<AppEnv>()
 
+// 审批页试听：只放 status='pending' 的待审音频（AI 生成待管理员通过）。
+// 定义在 /:wordId 之前，否则 /review/<id> 会被当成 wordId='review' 抢走。
+// 与图片路由同款公开做法：wordId 是 UUID 猜不到，待审音频本身也不敏感。
+audio.get('/review/:wordId', async (c) => {
+  const row = await c.env.DB.prepare(
+    `SELECT wa.id FROM word_audio wa
+     WHERE wa.word_id = ? AND wa.status = 'pending' ORDER BY wa.created_at DESC LIMIT 1`,
+  )
+    .bind(c.req.param('wordId'))
+    .first<{ id: string }>()
+  if (!row || !c.env.IMAGES) return c.json({ error: '待审音频不存在' }, 404)
+
+  const object = await c.env.IMAGES.get(`audio/${c.req.param('wordId')}.mp3`)
+  if (!object) return c.json({ error: '音频文件不存在' }, 404)
+
+  const headers = new Headers()
+  object.writeHttpMetadata(headers)
+  headers.set('etag', object.httpEtag)
+  headers.set('Content-Type', 'audio/mpeg')
+  headers.set('Cache-Control', 'no-store')
+  return new Response(object.body, { headers })
+})
+
 audio.get('/:wordId', async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT wa.pronunciation_type AS type FROM word_audio wa
-     WHERE wa.word_id = ? ORDER BY wa.created_at DESC LIMIT 1`,
+     WHERE wa.word_id = ? AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1`,
   )
     .bind(c.req.param('wordId'))
     .first<{ type: string }>()

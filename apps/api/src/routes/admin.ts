@@ -1037,8 +1037,9 @@ admin.post('/audio/batch-review', async (c) => {
   return c.json({ ok: true, updated: rows.length, words: new Set(rows.map((row) => row.word_id)).size })
 })
 
-// AI 生成音频：给指定单词用 Workers AI（MeloTTS）生成一段英文发音，
+// AI 生成音频：给指定单词用 Workers AI（Deepgram Aura-2）生成一段英文发音，
 // 覆盖 R2 文件并直接设为已通过（管理员在换源弹窗里主动点的，等同于当场拍板）。
+// MeloTTS 已于 2026-11-20 下线，官方替代品就是 Aura-2-en；发音人默认 luna。
 // 拼写里的 "..." 占位符读不出来，先替换为空格再生成。
 admin.post('/words/:id/audio/generate-ai', async (c) => {
   const wordId = c.req.param('id')
@@ -1052,8 +1053,12 @@ admin.post('/words/:id/audio/generate-ai', async (c) => {
   if (!text) return c.json({ error: '拼写为空，无法生成' }, 400)
   let audioBuf: ArrayBuffer
   try {
-    const result = await c.env.AI.run('@cf/myshell-ai/melotts', { prompt: text, lang: 'en' }) as unknown
-    audioBuf = decodeMelottsAudio(result)
+    const result = await c.env.AI.run('@cf/deepgram/aura-2-en', {
+      text,
+      speaker: 'luna',
+      encoding: 'mp3',
+    }) as unknown
+    audioBuf = await decodeTtsAudio(result)
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : 'AI 生成失败' }, 502)
   }
@@ -1087,16 +1092,31 @@ admin.post('/words/:id/audio/generate-ai', async (c) => {
   return c.json({ data: { audioUrl, pronunciationType: 'us', source: 'ai-tts', createdAt: now } })
 })
 
-// MeloTTS 返回格式兼容：可能是 { audio: base64 }、{ audio: number[] }、
-// ArrayBuffer/Uint8Array 直出，或 { result: ... } 包一层。统一解成 ArrayBuffer。
-function decodeMelottsAudio(result: unknown): ArrayBuffer {
+// Workers AI 语音返回格式兼容：可能是 ArrayBuffer/Uint8Array 直出、
+// ReadableStream、Response，或 { audio: base64 }、{ result: ... } 包一层。统一解成 ArrayBuffer。
+async function decodeTtsAudio(result: unknown): Promise<ArrayBuffer> {
   const unwrap = (v: unknown): unknown => {
     if (v && typeof v === 'object' && 'result' in (v as Record<string, unknown>)) {
       return (v as Record<string, unknown>).result
     }
     return v
   }
-  const data = unwrap(result)
+  let data = unwrap(result)
+  if (data instanceof Response) data = await data.arrayBuffer()
+  if (data && typeof data === 'object' && 'getReader' in (data as Record<string, unknown>)) {
+    const reader = (data as ReadableStream<Uint8Array>).getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) { chunks.push(value); total += value.byteLength }
+    }
+    const out = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
+    return out.buffer
+  }
   if (data instanceof ArrayBuffer) return data
   if (data instanceof Uint8Array) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
   if (data && typeof data === 'object') {

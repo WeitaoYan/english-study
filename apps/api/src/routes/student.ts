@@ -789,6 +789,74 @@ student.post('/practice/answer', async (c) => {
     ).run()
   }
 
+  // 分题型强度：同一套 SRS，按实际出的题型记。recent_results 不存到这张表，
+  // computeMastery 只用它算 accuracy/isWeak（这里不用），强度与连对次数的计算不受影响。
+  const existingType = await c.env.DB.prepare(
+    'SELECT * FROM word_type_mastery WHERE user_id = ? AND word_id = ? AND question_type = ?',
+  ).bind(user.id, word.id, type).first<{
+    id: string
+    strength: number
+    consecutive_correct: number
+    consecutive_wrong: number
+    total_attempts: number
+    correct_attempts: number
+  }>()
+  const typeUpdate = computeMastery(
+    existingType ? {
+      id: existingType.id,
+      user_id: user.id,
+      word_id: word.id,
+      strength: existingType.strength,
+      next_review_time: null,
+      last_review_time: null,
+      consecutive_correct: existingType.consecutive_correct,
+      consecutive_wrong: existingType.consecutive_wrong,
+      accuracy: 0,
+      is_weak: 0,
+      recent_results: '[]',
+      total_attempts: existingType.total_attempts,
+      correct_attempts: existingType.correct_attempts,
+      updated_at: '',
+    } : null,
+    isCorrect,
+    now,
+  )
+  if (existingType) {
+    await c.env.DB.prepare(
+      `UPDATE word_type_mastery SET strength = ?, consecutive_correct = ?, consecutive_wrong = ?,
+        total_attempts = ?, correct_attempts = ?, last_answered_at = ?, updated_at = ?
+       WHERE id = ?`,
+    ).bind(
+      typeUpdate.strength,
+      typeUpdate.consecutiveCorrect,
+      typeUpdate.consecutiveWrong,
+      typeUpdate.totalAttempts,
+      typeUpdate.correctAttempts,
+      nowIso(),
+      nowIso(),
+      existingType.id,
+    ).run()
+  } else {
+    await c.env.DB.prepare(
+      `INSERT INTO word_type_mastery
+        (id, user_id, word_id, question_type, strength, consecutive_correct, consecutive_wrong,
+         total_attempts, correct_attempts, last_answered_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      uuid('wtm'),
+      user.id,
+      word.id,
+      type,
+      typeUpdate.strength,
+      typeUpdate.consecutiveCorrect,
+      typeUpdate.consecutiveWrong,
+      typeUpdate.totalAttempts,
+      typeUpdate.correctAttempts,
+      nowIso(),
+      nowIso(),
+    ).run()
+  }
+
   await c.env.DB.prepare(
     `INSERT INTO practice_record
       (id, session_id, question_id, word_id, question_type, prompt, correct_answer,

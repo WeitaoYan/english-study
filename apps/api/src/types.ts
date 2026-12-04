@@ -9,6 +9,7 @@ export interface Env {
   COOKIE_DOMAIN?: string
   CORS_ORIGINS?: string
   AI_MODEL?: string
+  MELO_TTS_TOKEN?: string
 }
 
 export interface AuthUser {

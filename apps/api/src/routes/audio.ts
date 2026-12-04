@@ -1,4 +1,5 @@
-// 单词真人发音播放：按 word_id 查 word_audio 表，从 R2 流式输出 MP3。
+// 单词真人发音播放：按 word_id 查 word_audio 表，从 R2 流式输出音频。
+// 文件按存入时的实际类型回 Content-Type（真人录音是 MP3，MeloTTS 生成的是 WAV）。
 // 与 images.ts 同款做法：文件在 R2 里，audio_url 存的是这条接口的完整地址，
 // 前端直接拿它当 <audio> 的 src。录音来自 Wiktionary（CC BY-SA），无需人工审核、直接放行。
 import { Hono } from 'hono'
@@ -24,7 +25,7 @@ audio.get('/review/:wordId', async (c) => {
   const headers = new Headers()
   object.writeHttpMetadata(headers)
   headers.set('etag', object.httpEtag)
-  headers.set('Content-Type', 'audio/mpeg')
+  headers.set('Content-Type', object.httpMetadata?.contentType || 'audio/mpeg')
   headers.set('Cache-Control', 'no-store')
   return new Response(object.body, { headers })
 })
@@ -44,7 +45,7 @@ audio.get('/:wordId', async (c) => {
   const headers = new Headers()
   object.writeHttpMetadata(headers)
   headers.set('etag', object.httpEtag)
-  headers.set('Content-Type', 'audio/mpeg')
+  headers.set('Content-Type', object.httpMetadata?.contentType || 'audio/mpeg')
   headers.set('Cache-Control', 'public, max-age=31536000, immutable')
   return new Response(object.body, { headers })
 })

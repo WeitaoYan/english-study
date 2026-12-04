@@ -201,12 +201,25 @@ async function switchAudio(candidate: AudioCandidate) {
 }
 
 const generatingAi = ref(false)
+const aiSpeaker = ref('EN-US')
+const aiSpeed = ref(0.8)
+const aiSpeakers = [
+  { value: 'EN-US', label: 'EN-US 美音（默认）' },
+  { value: 'EN-BR', label: 'EN-BR' },
+  { value: 'EN-INDIA', label: 'EN-INDIA' },
+  { value: 'EN-AU', label: 'EN-AU' },
+  { value: 'EN-Default', label: 'EN-Default' },
+]
+const aiSpeeds = [0.6, 0.7, 0.8, 0.9, 1.0, 1.2]
 
 async function generateAiAudio() {
   if (!audioWord.value || generatingAi.value) return
   generatingAi.value = true
   try {
-    const result = await api.post<{ data: WordAudioInfo }>(`/admin/words/${audioWord.value.id}/audio/generate-ai`, {})
+    const result = await api.post<{ data: WordAudioInfo }>(`/admin/words/${audioWord.value.id}/audio/generate-ai`, {
+      speaker: aiSpeaker.value,
+      speed: aiSpeed.value,
+    })
     audioInfo.value = result.data
     const row = words.value.find((w) => w.id === audioWord.value!.id)
     if (row) row.audioUrl = result.data.audioUrl
@@ -973,19 +986,35 @@ onMounted(async () => {
 
         <section>
           <p class="eyebrow">AI 生成</p>
-          <div class="mt-2 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-paper/70 px-4 py-3.5">
-            <span class="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-white text-muted">
-              <Sparkles :size="15" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <p class="text-sm font-medium text-ink">用 AI 生成一段发音</p>
-              <p class="mt-0.5 text-[10px] leading-relaxed text-muted">适合词典里找不到录音的短语和句子；生成后直接设为当前录音。</p>
+          <div class="mt-2 space-y-3 rounded-xl border border-line bg-paper/70 px-4 py-3.5">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-white text-muted">
+                <Sparkles :size="15" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-ink">用 AI 生成一段发音</p>
+                <p class="mt-0.5 text-[10px] leading-relaxed text-muted">适合词典里找不到录音的短语和句子；生成后直接设为当前录音。</p>
+              </div>
+              <button class="btn-primary btn-sm" :disabled="generatingAi" @click="generateAiAudio">
+                <Loader2 v-if="generatingAi" :size="13" class="animate-spin" />
+                <Sparkles v-else :size="13" />
+                {{ generatingAi ? '生成中…' : 'AI 生成' }}
+              </button>
             </div>
-            <button class="btn-primary btn-sm" :disabled="generatingAi" @click="generateAiAudio">
-              <Loader2 v-if="generatingAi" :size="13" class="animate-spin" />
-              <Sparkles v-else :size="13" />
-              {{ generatingAi ? '生成中…' : 'AI 生成' }}
-            </button>
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
+              <label class="flex items-center gap-2 text-xs text-muted">
+                说话人
+                <select v-model="aiSpeaker" class="input !w-auto !py-1.5 text-xs">
+                  <option v-for="s in aiSpeakers" :key="s.value" :value="s.value">{{ s.label }}</option>
+                </select>
+              </label>
+              <label class="flex items-center gap-2 text-xs text-muted">
+                语速
+                <select v-model.number="aiSpeed" class="input !w-auto !py-1.5 text-xs">
+                  <option v-for="s in aiSpeeds" :key="s" :value="s">{{ s.toFixed(1) }}</option>
+                </select>
+              </label>
+            </div>
           </div>
         </section>
 

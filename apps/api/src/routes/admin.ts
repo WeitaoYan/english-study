@@ -1037,35 +1037,51 @@ admin.post('/audio/batch-review', async (c) => {
   return c.json({ ok: true, updated: rows.length, words: new Set(rows.map((row) => row.word_id)).size })
 })
 
-// AI 生成音频：给指定单词用 Workers AI（Deepgram Aura-2）生成一段英文发音，
+// AI 生成音频：给指定单词用 Oracle 自建 MeloTTS 生成一段英文发音，
 // 覆盖 R2 文件并直接设为已通过（管理员在换源弹窗里主动点的，等同于当场拍板）。
-// MeloTTS 已于 2026-11-20 下线，官方替代品就是 Aura-2-en；发音人默认 luna。
+// 引擎是 melotts.ikber.cc（Cloudflare Tunnel 后的 Oracle 服务），说话人/语速由
+// 管理员在弹窗里选，默认 EN-US / 0.8。MeloTTS 调不通直接报 502，不做任何兜底。
 // 拼写里的 "..." 占位符读不出来，先替换为空格再生成。
+const MELO_TTS_SPEAKERS = ['EN-US', 'EN-BR', 'EN_INDIA', 'EN-AU', 'EN-Default'] as const
+
 admin.post('/words/:id/audio/generate-ai', async (c) => {
   const wordId = c.req.param('id')
   const word = await c.env.DB.prepare(
     'SELECT id, spelling FROM word WHERE id = ?',
   ).bind(wordId).first<{ id: string; spelling: string }>()
   if (!word) return c.json({ error: '单词不存在' }, 404)
-  if (!c.env.AI) return c.json({ error: 'AI 生成未启用，请先在 wrangler.jsonc 配置 AI 绑定' }, 503)
+  if (!c.env.MELO_TTS_TOKEN) return c.json({ error: 'MeloTTS 未配置（缺少 MELO_TTS_TOKEN）' }, 503)
   if (!c.env.IMAGES) return c.json({ error: '音频存储未配置' }, 503)
+  const body = await c.req.json().catch(() => ({})) as { speaker?: unknown; speed?: unknown }
+  const speaker = typeof body.speaker === 'string' && (MELO_TTS_SPEAKERS as readonly string[]).includes(body.speaker)
+    ? body.speaker : 'EN-US'
+  const speedNum = typeof body.speed === 'number' ? body.speed : Number(body.speed)
+  const speed = Number.isFinite(speedNum) && speedNum >= 0.5 && speedNum <= 1.5 ? speedNum : 0.8
   const text = word.spelling.replace(/\s*\.\.\.\s*/g, ' ').replace(/\s+/g, ' ').trim()
   if (!text) return c.json({ error: '拼写为空，无法生成' }, 400)
   let audioBuf: ArrayBuffer
   try {
-    const result = await c.env.AI.run('@cf/deepgram/aura-2-en', {
-      text,
-      speaker: 'luna',
-      encoding: 'mp3',
-    }) as unknown
-    audioBuf = await decodeTtsAudio(result)
+    const res = await fetch('https://melotts.ikber.cc/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${c.env.MELO_TTS_TOKEN}`,
+      },
+      body: JSON.stringify({ text, speaker, speed }),
+    })
+    if (!res.ok) {
+      return c.json({ error: `MeloTTS 服务返回 ${res.status}，请稍后重试` }, 502)
+    }
+    audioBuf = await res.arrayBuffer()
   } catch (error) {
-    return c.json({ error: error instanceof Error ? error.message : 'AI 生成失败' }, 502)
+    return c.json({ error: error instanceof Error ? `MeloTTS 服务不可用：${error.message}` : 'MeloTTS 服务不可用' }, 502)
   }
   if (!audioBuf || audioBuf.byteLength < 1000) {
     return c.json({ error: 'AI 生成的音频为空或过短' }, 502)
   }
-  await c.env.IMAGES.put(`audio/${wordId}.mp3`, audioBuf, { httpMetadata: { contentType: 'audio/mpeg' } })
+  // MeloTTS 出的是 WAV：仍存到该词唯一的 audio/<wordId>.mp3 键下（播放路由只按
+  // wordId 取文件），Content-Type 按实际格式写，播放时按存的类型回。
+  await c.env.IMAGES.put(`audio/${wordId}.mp3`, audioBuf, { httpMetadata: { contentType: 'audio/wav' } })
   const current = await c.env.DB.prepare(
     'SELECT id, audio_url FROM word_audio WHERE word_id = ? AND status = \'approved\' ORDER BY created_at DESC LIMIT 1',
   ).bind(wordId).first<{ id: string; audio_url: string }>()
@@ -1091,52 +1107,6 @@ admin.post('/words/:id/audio/generate-ai', async (c) => {
   ).bind(now, wordId, rowId).run()
   return c.json({ data: { audioUrl, pronunciationType: 'us', source: 'ai-tts', createdAt: now } })
 })
-
-// Workers AI 语音返回格式兼容：可能是 ArrayBuffer/Uint8Array 直出、
-// ReadableStream、Response，或 { audio: base64 }、{ result: ... } 包一层。统一解成 ArrayBuffer。
-async function decodeTtsAudio(result: unknown): Promise<ArrayBuffer> {
-  const unwrap = (v: unknown): unknown => {
-    if (v && typeof v === 'object' && 'result' in (v as Record<string, unknown>)) {
-      return (v as Record<string, unknown>).result
-    }
-    return v
-  }
-  let data = unwrap(result)
-  if (data instanceof Response) data = await data.arrayBuffer()
-  if (data && typeof data === 'object' && 'getReader' in (data as Record<string, unknown>)) {
-    const reader = (data as ReadableStream<Uint8Array>).getReader()
-    const chunks: Uint8Array[] = []
-    let total = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value) { chunks.push(value); total += value.byteLength }
-    }
-    const out = new Uint8Array(total)
-    let offset = 0
-    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
-    return out.buffer
-  }
-  if (data instanceof ArrayBuffer) return data
-  if (data instanceof Uint8Array) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
-  if (data && typeof data === 'object') {
-    const audio = (data as Record<string, unknown>).audio
-    if (typeof audio === 'string') {
-      const bin = atob(audio)
-      const bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-      return bytes.buffer
-    }
-    if (Array.isArray(audio)) return new Uint8Array(audio as number[]).buffer
-  }
-  if (typeof data === 'string') {
-    const bin = atob(data)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    return bytes.buffer
-  }
-  throw new Error('AI 返回的音频格式无法解析')
-}
 
 // ---- 单词配图：当前配图 / 备选图片 / 更换 / 标记无效 ----
 // 与音频换源同款交互：管理端先看当前图，再从四路备选（Twemoji 卡通 /

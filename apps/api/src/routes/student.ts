@@ -890,7 +890,7 @@ student.post('/practice/answer', async (c) => {
       `INSERT INTO word_type_mastery
         (id, user_id, word_id, question_type, strength, consecutive_correct, consecutive_wrong,
          total_attempts, correct_attempts, last_answered_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       uuid('wtm'),
       user.id,

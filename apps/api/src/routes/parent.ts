@@ -11,6 +11,7 @@ import {
 import type { AppEnv } from '../types'
 import { hashPassword, requireAuth, requireRole } from '../lib/auth'
 import { parseBody, queryInt } from '../lib/http'
+import { getCore3MasteredWordIds } from '../lib/coreMastery'
 import { getCalendar, getWordsForUnits, WORD_COLUMNS, MASTERY_COLUMNS, mapJoinedWord, type JoinedWordRow } from '../lib/queries'
 import { mapWord } from '../lib/mappers'
 import { availableTypes } from '../lib/questions'
@@ -502,8 +503,7 @@ parent.get('/children/:id/report', async (c) => {
   const { results: units } = await c.env.DB.prepare(
     `SELECT u.id, u.unit_name, t.name AS textbook_name,
        COUNT(DISTINCT uw.word_id) AS word_count,
-       COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words,
-       COUNT(DISTINCT CASE WHEN wm.strength >= 3 THEN uw.word_id END) AS mastered_words
+       COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words
      FROM unit u
      JOIN textbook t ON t.id = u.textbook_id AND t.status = 'published'
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
@@ -521,6 +521,26 @@ parent.get('/children/:id/report', async (c) => {
     learned_words: number
     mastered_words: number
   }>()
+  // 已掌握数按核心三项版算：先取每单元已学词的 id，再与已掌握集合求交集。
+  // SQL 里不直接聚合 mastered_words，下面用 JS 回填。
+  const masteredIds = await getCore3MasteredWordIds(c.env, child.student_user_id)
+  const { results: learnedByUnit } = await c.env.DB.prepare(
+    `SELECT uw.unit_id, uw.word_id
+     FROM unit u
+     JOIN textbook t ON t.id = u.textbook_id AND t.status = 'published'
+     JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
+     JOIN word w ON w.id = uw.word_id AND w.enabled = 1
+     JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
+     GROUP BY uw.unit_id, uw.word_id`,
+  ).bind(child.student_user_id).all<{ unit_id: string; word_id: string }>()
+  const masteredByUnit = new Map<string, number>()
+  for (const row of learnedByUnit || []) {
+    if (!masteredIds.has(row.word_id)) continue
+    masteredByUnit.set(row.unit_id, (masteredByUnit.get(row.unit_id) || 0) + 1)
+  }
+  for (const row of units || []) {
+    row.mastered_words = masteredByUnit.get(row.id) || 0
+  }
 
   const { results: weakRows } = await c.env.DB.prepare(
     `SELECT w.id, w.spelling, w.chinese_def, w.phonetic,

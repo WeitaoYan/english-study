@@ -1,5 +1,6 @@
 import type { Unit, UnitWordMastery, Word } from '@english-study/shared'
 import type { Env, MasteryRow, WordRow } from '../types'
+import { getCore3MasteredWordIds } from './coreMastery'
 import { mapWord, mapMastery } from './mappers'
 import { bool, cnDayUtcRange, safeJson } from './utils'
 
@@ -247,7 +248,11 @@ export async function isTextbookAssigned(env: Env, studentId: string, textbookId
   return Boolean(row)
 }
 
-export async function getTextbookProgress(env: Env, userId: string) {
+export async function getTextbookProgress(
+  env: Env,
+  userId: string,
+  masteredIds?: Set<string>,
+) {
   const now = new Date().toISOString()
   // 学生端课本列表只返回家长指定的课本：未指定的一本都不出。
   const { results: textbooks } = await env.DB.prepare(
@@ -270,7 +275,6 @@ export async function getTextbookProgress(env: Env, userId: string) {
     `SELECT u.textbook_id,
        COUNT(DISTINCT uw.word_id) AS word_count,
        COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words,
-       COUNT(DISTINCT CASE WHEN wm.strength >= 3 THEN uw.word_id END) AS mastered_words,
        COUNT(DISTINCT CASE WHEN wm.is_weak = 1 OR (wm.next_review_time IS NOT NULL AND wm.next_review_time <= ?)
          THEN uw.word_id END) AS due_count
      FROM unit u
@@ -282,9 +286,25 @@ export async function getTextbookProgress(env: Env, userId: string) {
     textbook_id: string
     word_count: number
     learned_words: number
-    mastered_words: number
     due_count: number
   }>()
+
+  // 已掌握数按核心三项版算（见 coreMastery.ts）：SQL 聚合算不准，
+  // 先取每本课本已学词的 id，再与已掌握集合求交集。
+  const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId))
+  const { results: learnedByTextbook } = await env.DB.prepare(
+    `SELECT u.textbook_id, uw.word_id
+     FROM unit u
+     JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
+     JOIN word w ON w.id = uw.word_id AND w.enabled = 1
+     JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
+     GROUP BY u.textbook_id, uw.word_id`,
+  ).bind(userId).all<{ textbook_id: string; word_id: string }>()
+  const masteredByTextbook = new Map<string, number>()
+  for (const row of learnedByTextbook || []) {
+    if (!mastered.has(row.word_id)) continue
+    masteredByTextbook.set(row.textbook_id, (masteredByTextbook.get(row.textbook_id) || 0) + 1)
+  }
 
   const byId = new Map((progress || []).map((row) => [row.textbook_id, row]))
   return (textbooks || []).map((row) => {
@@ -302,7 +322,7 @@ export async function getTextbookProgress(env: Env, userId: string) {
       unitCount: row.unit_count,
       wordCount,
       learnedWords: learned,
-      masteredWords: stats?.mastered_words || 0,
+      masteredWords: masteredByTextbook.get(row.id) || 0,
       dueCount: stats?.due_count || 0,
       progress: wordCount ? Math.round((learned / wordCount) * 100) : 0,
     }
@@ -313,13 +333,13 @@ export async function getUnitProgress(
   env: Env,
   userId: string,
   textbookId: string,
+  masteredIds?: Set<string>,
 ): Promise<UnitProgressRow[]> {
   const now = new Date().toISOString()
   const { results } = await env.DB.prepare(
     `SELECT u.id, u.textbook_id, u.unit_no, u.unit_name, u.sort_order,
        COUNT(DISTINCT CASE WHEN w.id IS NOT NULL THEN uw.word_id END) AS word_count,
        COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words,
-       COUNT(DISTINCT CASE WHEN wm.strength >= 3 THEN uw.word_id END) AS mastered_words,
        COUNT(DISTINCT CASE WHEN wm.is_weak = 1 OR (wm.next_review_time IS NOT NULL AND wm.next_review_time <= ?)
          THEN uw.word_id END) AS due_count,
        COUNT(DISTINCT CASE WHEN wm.is_weak = 1 THEN uw.word_id END) AS weak_words,
@@ -332,7 +352,26 @@ export async function getUnitProgress(
      GROUP BY u.id
      ORDER BY u.sort_order, u.unit_no`,
   ).bind(now, userId, textbookId).all<UnitProgressRow>()
-  return results || []
+  // 已掌握数按核心三项版算：先取每单元已学词的 id，再与已掌握集合求交集。
+  const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId))
+  const { results: learnedByUnit } = await env.DB.prepare(
+    `SELECT uw.unit_id, uw.word_id
+     FROM unit u
+     JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
+     JOIN word w ON w.id = uw.word_id AND w.enabled = 1
+     JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
+     WHERE u.textbook_id = ?
+     GROUP BY uw.unit_id, uw.word_id`,
+  ).bind(userId, textbookId).all<{ unit_id: string; word_id: string }>()
+  const masteredByUnit = new Map<string, number>()
+  for (const row of learnedByUnit || []) {
+    if (!mastered.has(row.word_id)) continue
+    masteredByUnit.set(row.unit_id, (masteredByUnit.get(row.unit_id) || 0) + 1)
+  }
+  return (results || []).map((row) => ({
+    ...row,
+    mastered_words: masteredByUnit.get(row.id) || 0,
+  }))
 }
 
 export function toUnit(row: UnitProgressRow): Unit {

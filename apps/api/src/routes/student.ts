@@ -5,6 +5,7 @@ import type { AppEnv, MasteryRow, WordRow } from '../types'
 import { requireAuth, requireRole } from '../lib/auth'
 import { parseBody } from '../lib/http'
 import { computeMastery, masteryToApi } from '../lib/srs'
+import { getCore3MasteredWordIds, getUnpassedCoreTypeMap, type CoreType } from '../lib/coreMastery'
 import { applyManualQuestion, availableTypes, buildQuestions, chooseType, expectedAnswer, explanationForRow, maskWordInPhrase, type ManualQuestion } from '../lib/questions'
 import { enrichSpecialPractices, getSpecialPracticeForStudent } from '../lib/special'
 import { getTopErrorWords } from '../lib/mistakes'
@@ -133,10 +134,11 @@ student.get('/dashboard', async (c) => {
      WHERE ps.user_id = ? AND ps.mode = 'review' AND date(pr.answered_at, '+8 hours') = ?`,
   ).bind(user.id, today).first<{ total: number }>()
 
+  // 已掌握数按核心三项版算（词强度 >= 3 且能出的释义/补全/句填都 >= 2）：
+  // “能出”依赖词字段，SQL 里算不准，规模小（约 177 词）在 JS 里算。
   const totals = await c.env.DB.prepare(
     `SELECT
        COUNT(*) AS learned_words,
-       COALESCE(SUM(CASE WHEN strength >= 3 THEN 1 ELSE 0 END), 0) AS mastered_words,
        COALESCE(SUM(CASE WHEN is_weak = 1 THEN 1 ELSE 0 END), 0) AS weak_words,
        COALESCE(SUM(CASE WHEN is_weak = 1 OR (next_review_time IS NOT NULL AND next_review_time <= ?) THEN 1 ELSE 0 END), 0) AS due_today
      FROM word_mastery wm
@@ -152,12 +154,24 @@ student.get('/dashboard', async (c) => {
        )`,
   ).bind(nowIso(), user.id, user.id).first<{
     learned_words: number
-    mastered_words: number
     weak_words: number
     due_today: number
   }>()
+  const masteredIds = await getCore3MasteredWordIds(c.env, user.id)
+  const { results: assignedLearned } = await c.env.DB.prepare(
+    `SELECT wm.word_id FROM word_mastery wm
+     JOIN word w ON w.id = wm.word_id AND w.enabled = 1
+     WHERE wm.user_id = ?
+       AND EXISTS (
+         SELECT 1 FROM unit_word uw
+         JOIN unit u ON u.id = uw.unit_id AND uw.enabled = 1
+         JOIN child_textbook ct ON ct.textbook_id = u.textbook_id AND ct.student_user_id = ?
+         WHERE uw.word_id = wm.word_id
+       )`,
+  ).bind(user.id, user.id).all<{ word_id: string }>()
+  const masteredWords = (assignedLearned || []).filter((row) => masteredIds.has(row.word_id)).length
 
-  const textbooks = await getTextbookProgress(c.env, user.id)
+  const textbooks = await getTextbookProgress(c.env, user.id, masteredIds)
   const calendar = await getCalendar(c.env, user.id, 30)
   const { results: recent } = await c.env.DB.prepare(
     `SELECT ps.id, ps.mode, ps.end_time, ps.total_count, ps.correct_count,
@@ -190,7 +204,7 @@ student.get('/dashboard', async (c) => {
     },
     totals: {
       learnedWords: totals?.learned_words || 0,
-      masteredWords: totals?.mastered_words || 0,
+      masteredWords,
       weakWords: totals?.weak_words || 0,
       dueToday: totals?.due_today || 0,
       streakDays: currentStreak(calendar),
@@ -390,6 +404,9 @@ student.post('/practice/sessions', async (c) => {
   // 错词重练：每个词有自己的固定题型（取自报告里它原来错过的题型）。
   let mistakeFixedTypes: Map<string, QuestionType> | null = null
   let specialPoolRows: JoinedWordRow[] | null = null
+  // 优先补没过关的核心题型：词 id -> 该词未过关的核心题型（分题型记掌握用），
+  // 复习与单元练习出题时先出这些题型。
+  let preferTypesByWord: Map<string, QuestionType[]> | null = null
 
   if (body.mode === 'review') {
     // 每日复习题数是家长设的：今天已答的先扣掉，剩多少取多少；到量了直接
@@ -425,6 +442,35 @@ student.post('/practice/sessions', async (c) => {
        LIMIT ?`,
     ).bind(user.id, now, user.id, limit).all<JoinedWordRow>()
     selected = results || []
+    // 复习队列优先补没过关的核心题型：弱/到期词不够数时，用有没过关核心题型
+    // 的词补满（即使它还没到复习时间），这样核心三项的已掌握数才能涨回来。
+    // 出题时也会先出这些没过关的题型（见 preferTypesByWord）。
+    preferTypesByWord = await getUnpassedCoreTypeMap(c.env, user.id)
+    if (selected.length < limit && preferTypesByWord.size > 0) {
+      const picked = new Set(selected.map((row) => row.id))
+      const extraIds = [...preferTypesByWord.keys()].filter((id) => !picked.has(id))
+      if (extraIds.length > 0) {
+        // 多取几个候选：有些词可能不在指定课本里，会被下面的 EXISTS 滤掉。
+        const need = limit - selected.length
+        const candidates = extraIds.slice(0, need + 10)
+        const placeholders = candidates.map(() => '?').join(',')
+        const { results: extra } = await c.env.DB.prepare(
+          `SELECT ${WORD_COLUMNS}, ${MASTERY_COLUMNS}
+           FROM word_mastery wm
+           JOIN word w ON w.id = wm.word_id AND w.enabled = 1
+           WHERE wm.user_id = ? AND wm.word_id IN (${placeholders})
+             AND EXISTS (
+               SELECT 1 FROM unit_word uw
+               JOIN unit u ON u.id = uw.unit_id AND uw.enabled = 1
+               JOIN child_textbook ct ON ct.textbook_id = u.textbook_id AND ct.student_user_id = ?
+               WHERE uw.word_id = wm.word_id
+             )
+           ORDER BY wm.next_review_time ASC
+           LIMIT ?`,
+        ).bind(user.id, ...candidates, user.id, need).all<JoinedWordRow>()
+        selected = [...selected, ...(extra || [])]
+      }
+    }
   } else if (body.mode === 'special') {
     if (!body.specialPracticeId) return c.json({ error: '缺少套题参数' }, 400)
     const practice = await getSpecialPracticeForStudent(c.env, user.id, body.specialPracticeId)
@@ -559,6 +605,8 @@ student.post('/practice/sessions', async (c) => {
         return last || byUnitOrder(a, b)
       })
     selected = [...due, ...fresh, ...rest].slice(0, body.limit ?? 10)
+    // 单元练习出题时也优先补没过关的核心题型。
+    preferTypesByWord = await getUnpassedCoreTypeMap(c.env, user.id)
     if (!all.length) return c.json({ error: '该单元暂无启用单词' }, 404)
   }
 
@@ -588,9 +636,10 @@ student.post('/practice/sessions', async (c) => {
     // 错词重练每个词有自己的固定题型；专项练习全队一种题型。
     const fixedType = mistakeFixedTypes?.get(row.id) ?? specialFixedType ?? undefined
     const word = mapWord(row)
-    // 目标题型：固定题型，或按轮换从该词能出的题型里挑。
-    const intended = fixedType ?? chooseType(word, questions.length)
-    const generated = buildQuestions([row], pool, questions.length, fixedType)
+    // 目标题型：固定题型，或按轮换从该词能出的题型里挑；
+    // 有没过关的核心题型时先出它（复习/单元练习优先补短板）。
+    const intended = fixedType ?? chooseType(word, questions.length, preferTypesByWord?.get(row.id))
+    const generated = buildQuestions([row], pool, questions.length, fixedType, preferTypesByWord ?? undefined)
     let question = generated[0]
     if (!question) continue
     // 人工题优先：按目标题型先找人工题，有就直接用——即使自动题已回落到别的题型，

@@ -48,9 +48,18 @@ export function availableTypes(word: Word): QuestionType[] {
   return types.length ? types : ['definition_choice']
 }
 
-/** 按轮换从该词能出的题型里挑一个：专项练习固定题型时不走这里。 */
-export function chooseType(word: Word, index: number): QuestionType {
+/**
+ * 按轮换从该词能出的题型里挑一个：专项练习固定题型时不走这里。
+ * preferTypes：优先补没过关的核心题型（分题型记掌握用）——有就先出它，
+ * 没有才按轮换走；这样复习和单元练习都会先补该词没过关的题型。
+ */
+export function chooseType(word: Word, index: number, preferTypes?: QuestionType[]): QuestionType {
   const available = availableTypes(word)
+  if (preferTypes) {
+    for (const type of preferTypes) {
+      if (available.includes(type)) return type
+    }
+  }
   for (let offset = 0; offset < TYPE_ROTATION.length; offset++) {
     const candidate = TYPE_ROTATION[(index + offset) % TYPE_ROTATION.length]!
     if (available.includes(candidate)) return candidate
@@ -279,6 +288,8 @@ export function buildQuestions(
   // 专项练习：固定一种题型（不走轮换）。若某词最终仍出不了该题型
   // （如看图题干扰项不足），生成函数会回落，调用方须按类型过滤掉回落的题。
   fixedType?: QuestionType,
+  // 优先补没过关的核心题型：词 id -> 该词未过关的核心题型（分题型记掌握用）。
+  preferTypesByWord?: Map<string, QuestionType[]>,
 ): QuestionPayload[] {
   const allWords = unitRows.map(mapWord)
   const selected = selectedRows.map(mapWord)
@@ -286,7 +297,7 @@ export function buildQuestions(
 
   selected.forEach((word, index) => {
     const sequence = startIndex + index
-    let type = fixedType ?? chooseType(word, sequence)
+    let type = fixedType ?? chooseType(word, sequence, preferTypesByWord?.get(word.id))
     let options: string[] | null = null
     let stem: string | null = null
     let prompt = ''

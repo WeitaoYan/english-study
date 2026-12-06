@@ -404,6 +404,11 @@ student.post('/practice/sessions', async (c) => {
   // 错词重练：每个词有自己的固定题型（取自报告里它原来错过的题型）。
   let mistakeFixedTypes: Map<string, QuestionType> | null = null
   let specialPoolRows: JoinedWordRow[] | null = null
+  // 单元练习：当前练的单元的全部词。干扰项池必须用这个单元的词，不能按
+  // 词的“首属单元”（WORD_COLUMNS 里 sort_order 最小的那个单元）取——
+  // 一个词多单元出现时，首属单元可能不是当前练的单元（如 two 在 Numbers
+  // 里 sort_order 3、四单元里 6，池子会错取成 Numbers 的词）。
+  let unitPracticeRows: JoinedWordRow[] | null = null
   // 优先补没过关的核心题型：词 id -> 该词未过关的核心题型（分题型记掌握用），
   // 复习与单元练习出题时先出这些题型。
   let preferTypesByWord: Map<string, QuestionType[]> | null = null
@@ -584,6 +589,7 @@ student.post('/practice/sessions', async (c) => {
       return c.json({ error: '该单元的课本未指定给孩子' }, 403)
     }
     const all = await getWordsForUnit(c.env, user.id, body.unitId)
+    unitPracticeRows = all
     // 轮换取词：同组内按“最久没练”排，熟练度都一样时每局取下一批，
     // 避免每次都取排在最前面的同一批词；并列时保持单元内原顺序。
     const orderIndex = new Map(all.map((row, index) => [row.id, index]))
@@ -628,11 +634,16 @@ student.post('/practice/sessions', async (c) => {
 
   const unitIds = [...new Set(selected.map((row) => row.unit_id).filter(Boolean))] as string[]
   // 专项练习：干扰项从全部指定单元的词里取（池子更大，看图/听音题才有足够选项），
-  // 不再按单单元取；其余模式仍按单单元取。
-  const context = specialPoolRows ? new Map<string, JoinedWordRow[]>() : await getWordsForUnits(c.env, user.id, unitIds)
+  // 不再按单单元取；单元练习：干扰项从当前练的单元取（unitPracticeRows），
+  // 不能按词的首属单元取；其余模式仍按单单元取。
+  // 单元练习不用 context（池子就是 unitPracticeRows），不查这一次。
+  const context = specialPoolRows || mode === 'unit'
+    ? new Map<string, JoinedWordRow[]>()
+    : await getWordsForUnits(c.env, user.id, unitIds)
   const questions: QuestionPayload[] = []
   for (const row of selected) {
-    const pool = specialPoolRows || (row.unit_id ? (context.get(row.unit_id) || [row]) : [row])
+    const pool = specialPoolRows
+      || (mode === 'unit' && unitPracticeRows ? unitPracticeRows : (row.unit_id ? (context.get(row.unit_id) || [row]) : [row]))
     // 错词重练每个词有自己的固定题型；专项练习全队一种题型。
     const fixedType = mistakeFixedTypes?.get(row.id) ?? specialFixedType ?? undefined
     const word = mapWord(row)

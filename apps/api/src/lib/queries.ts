@@ -1,6 +1,6 @@
 import type { Unit, UnitWordMastery, Word } from '@english-study/shared'
 import type { Env, MasteryRow, WordRow } from '../types'
-import { getCore3MasteredWordIds } from './coreMastery'
+import { availableCoreTypes, getCore3MasteredWordIds } from './coreMastery'
 import { mapWord, mapMastery } from './mappers'
 import { bool, cnDayUtcRange, safeJson } from './utils'
 
@@ -111,14 +111,18 @@ export async function getUnitWords(
   return (results || []).map((row) => mapWord(row))
 }
 
-/** 单元内各词最新掌握度（轻量，每次打开都重新算，不进缓存）。 */
+/** 单元内各词最新掌握度（轻量，每次打开都重新算，不进缓存）。
+ * 强度按核心三项版算：显示值 = min(词强度, 能出的核心题型各自的强度)，
+ * 取最弱的那一环——某个核心题型没过关，条就上不去，和页顶“已掌握”口径一致。
+ * accuracy / isWeak 仍是词维度的原值。 */
 export async function getUnitMastery(
   env: Env,
   userId: string,
   unitId: string,
 ): Promise<UnitWordMastery[]> {
   const { results } = await env.DB.prepare(
-    `SELECT wm.word_id, wm.strength, wm.accuracy, wm.is_weak
+    `SELECT wm.word_id, wm.strength, wm.accuracy, wm.is_weak,
+       w.spelling, w.chinese_def, w.examples
      FROM word_mastery wm
      JOIN unit_word uw ON uw.word_id = wm.word_id
      JOIN word w ON w.id = wm.word_id AND w.enabled = 1
@@ -128,13 +132,48 @@ export async function getUnitMastery(
     strength: number
     accuracy: number
     is_weak: number
+    spelling: string
+    chinese_def: string | null
+    examples: string | null
   }>()
-  return (results || []).map((row) => ({
-    wordId: row.word_id,
-    strength: row.strength ?? 0,
-    accuracy: row.accuracy ?? 0,
-    isWeak: Boolean(row.is_weak),
-  }))
+  const rows = results || []
+  if (!rows.length) return []
+  // 分题型强度：只取本单元这些词的，避免多读。
+  const placeholders = rows.map(() => '?').join(', ')
+  const { results: typeRows } = await env.DB.prepare(
+    `SELECT word_id, question_type, strength FROM word_type_mastery
+     WHERE user_id = ? AND word_id IN (${placeholders})`,
+  ).bind(userId, ...rows.map((r) => r.word_id)).all<{
+    word_id: string
+    question_type: string
+    strength: number
+  }>()
+  const strengths = new Map<string, Map<string, number>>()
+  for (const row of typeRows || []) {
+    let perWord = strengths.get(row.word_id)
+    if (!perWord) {
+      perWord = new Map()
+      strengths.set(row.word_id, perWord)
+    }
+    perWord.set(row.question_type, row.strength ?? 0)
+  }
+  return rows.map((row) => {
+    const coreWord = {
+      spelling: row.spelling || '',
+      chineseDef: row.chinese_def || '',
+      examples: safeJson<unknown[]>(row.examples, []),
+    }
+    const typeStrengths = strengths.get(row.word_id) ?? new Map()
+    // 核心三项里能出的题型各自的强度；没练过的题型按 0 算。
+    const coreStrengths = availableCoreTypes(coreWord).map((t) => typeStrengths.get(t) ?? 0)
+    const displayStrength = Math.min(row.strength ?? 0, ...coreStrengths)
+    return {
+      wordId: row.word_id,
+      strength: displayStrength,
+      accuracy: row.accuracy ?? 0,
+      isWeak: Boolean(row.is_weak),
+    }
+  })
 }
 
 /** FNV-1a 32 位哈希：给指纹串算一个短版本号。 */

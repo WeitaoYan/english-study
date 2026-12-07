@@ -496,7 +496,7 @@ onMounted(load)
     >
       <div v-if="deleteTarget" class="rounded-xl border border-line bg-paper/70 px-4 py-3.5">
         <p class="text-sm font-medium text-ink">{{ deleteTarget.unitName }}</p>
-        <p class="mt-1 text-[11px] text-muted">Unit {{ deleteTarget.unitNo }} · {{ deleteTarget.wordCount }} 个单词</p>
+        <p class="mt-1 text-[11px] text-muted">{{ deleteTarget.wordCount }} 个单词</p>
       </div>
       <template #footer>
         <button class="btn-secondary" @click="deleteOpen = false">取消</button>

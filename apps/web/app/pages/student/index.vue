@@ -233,7 +233,7 @@ onMounted(() => {
                     {{ QUESTION_TYPE_LABELS[item.questionType] }} · 每套 {{ item.questionCount }} 题 · 共 {{ item.wordCount }} 个词
                   </p>
                   <p class="mt-0.5 truncate text-[11px] text-muted">
-                    {{ item.units.map((unit) => `${unit.textbookName} Unit ${unit.unitNo}`).join('、') }}
+                    {{ item.units.map((unit) => `${unit.textbookName} ${unit.unitName}`).join('、') }}
                   </p>
                 </div>
                 <NuxtLink :to="`/student/practice?mode=special&specialPracticeId=${item.id}`" class="btn-primary btn-sm shrink-0">

@@ -102,7 +102,7 @@ const unitsByTextbook = computed(() => {
 })
 const selectedUnitName = computed(() => {
   const unit = units.value.find((u) => u.id === selectedUnitId.value)
-  return unit ? `${unit.textbookName} · Unit ${unit.unitNo} ${unit.unitName}` : '全部单元'
+  return unit ? `${unit.textbookName} · ${unit.unitName}` : '全部单元'
 })
 
 async function loadUnits() {
@@ -383,7 +383,7 @@ onMounted(() => {
               <option value="">全部单元</option>
               <optgroup v-for="[textbookName, textbookUnits] in unitsByTextbook" :key="textbookName" :label="textbookName">
                 <option v-for="unit in textbookUnits" :key="unit.id" :value="unit.id">
-                  Unit {{ unit.unitNo }} {{ unit.unitName }}
+                  {{ unit.unitName }}
                 </option>
               </optgroup>
             </select>

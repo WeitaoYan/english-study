@@ -140,7 +140,7 @@ function groupSpecialUnits(item: SpecialPractice) {
   const groups: { textbookName: string; unitNames: string[] }[] = []
   for (const unit of item.units) {
     const group = groups.find((entry) => entry.textbookName === unit.textbookName)
-    const label = `Unit ${unit.unitNo} · ${unit.unitName}`
+    const label = unit.unitName
     if (group) group.unitNames.push(label)
     else groups.push({ textbookName: unit.textbookName, unitNames: [label] })
   }
@@ -470,7 +470,7 @@ onMounted(() => {
         <div v-else-if="preview && preview.units.length" class="space-y-5">
           <div v-for="unit in preview.units" :key="unit.id">
             <div class="flex items-baseline justify-between gap-2 border-b border-line pb-1.5">
-              <p class="text-sm font-medium text-ink">Unit {{ unit.unitNo }} · {{ unit.unitName }}</p>
+              <p class="text-sm font-medium text-ink">{{ unit.unitName }}</p>
               <p class="shrink-0 text-xs text-muted">{{ unit.wordCount }} 词</p>
             </div>
             <div v-if="unit.words.length" class="mt-1">
@@ -587,7 +587,7 @@ onMounted(() => {
                     class="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line/60 bg-white/60 px-3 py-2"
                   >
                     <input :checked="formUnitIds.includes(unit.id)" type="checkbox" class="size-4 shrink-0 accent-[#2f5f4c]" @change="toggleCreateUnit(unit.id)">
-                    <span class="min-w-0 flex-1 text-sm text-ink">Unit {{ unit.unitNo }} · {{ unit.unitName }}</span>
+                    <span class="min-w-0 flex-1 text-sm text-ink">{{ unit.unitName }}</span>
                     <span class="shrink-0 text-xs text-muted">{{ unit.wordCount }} 词</span>
                   </label>
                 </div>

@@ -506,6 +506,7 @@ parent.get('/children/:id/report', async (c) => {
        COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words
      FROM unit u
      JOIN textbook t ON t.id = u.textbook_id AND t.status = 'published'
+     JOIN child_textbook ct ON ct.textbook_id = t.id AND ct.student_user_id = ?
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
@@ -513,7 +514,7 @@ parent.get('/children/:id/report', async (c) => {
      HAVING word_count > 0
      ORDER BY t.grade, t.semester, u.sort_order
      LIMIT 40`,
-  ).bind(child.student_user_id).all<{
+  ).bind(child.student_user_id, child.student_user_id).all<{
     id: string
     unit_name: string
     textbook_name: string
@@ -528,11 +529,12 @@ parent.get('/children/:id/report', async (c) => {
     `SELECT uw.unit_id, uw.word_id
      FROM unit u
      JOIN textbook t ON t.id = u.textbook_id AND t.status = 'published'
+     JOIN child_textbook ct ON ct.textbook_id = t.id AND ct.student_user_id = ?
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
      GROUP BY uw.unit_id, uw.word_id`,
-  ).bind(child.student_user_id).all<{ unit_id: string; word_id: string }>()
+  ).bind(child.student_user_id, child.student_user_id).all<{ unit_id: string; word_id: string }>()
   const masteredByUnit = new Map<string, number>()
   for (const row of learnedByUnit || []) {
     if (!masteredIds.has(row.word_id)) continue

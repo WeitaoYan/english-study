@@ -464,15 +464,19 @@ parent.put('/children/:id/textbooks', async (c) => {
   return c.json({ data: uniqueIds })
 })
 
-// 家长设置孩子每日复习题数（默认 10，只管复习模式，不管新词单元练习）。
+// 家长设置孩子的每日复习题数与单元练习每局题数（默认都是 10）。
+// 前者只管复习模式，后者只管单元练习；专项练习题数由套题本身定。
 parent.get('/children/:id/settings', async (c) => {
   const user = c.get('user')
   const child = await getChild(c.env, user.id, c.req.param('id'))
   if (!child) return c.json({ error: '孩子不存在' }, 404)
   const row = await c.env.DB.prepare(
-    'SELECT review_daily_limit FROM family_member WHERE id = ?',
-  ).bind(child.member_id).first<{ review_daily_limit: number }>()
-  return c.json({ reviewDailyLimit: row?.review_daily_limit ?? 10 })
+    'SELECT review_daily_limit, practice_limit FROM family_member WHERE id = ?',
+  ).bind(child.member_id).first<{ review_daily_limit: number; practice_limit: number }>()
+  return c.json({
+    reviewDailyLimit: row?.review_daily_limit ?? 10,
+    practiceLimit: row?.practice_limit ?? 10,
+  })
 })
 
 parent.put('/children/:id/settings', async (c) => {
@@ -480,12 +484,33 @@ parent.put('/children/:id/settings', async (c) => {
   const child = await getChild(c.env, user.id, c.req.param('id'))
   if (!child) return c.json({ error: '孩子不存在' }, 404)
   const body = await parseBody(c, z.object({
-    reviewDailyLimit: z.number().int().min(5).max(50),
+    reviewDailyLimit: z.number().int().min(5).max(50).optional(),
+    practiceLimit: z.number().int().min(5).max(50).optional(),
   }))
+  if (body.reviewDailyLimit === undefined && body.practiceLimit === undefined) {
+    return c.json({ error: '没有要更新的设置' }, 400)
+  }
+  const sets: string[] = []
+  const binds: Array<number | string> = []
+  if (body.reviewDailyLimit !== undefined) {
+    sets.push('review_daily_limit = ?')
+    binds.push(body.reviewDailyLimit)
+  }
+  if (body.practiceLimit !== undefined) {
+    sets.push('practice_limit = ?')
+    binds.push(body.practiceLimit)
+  }
+  binds.push(child.member_id)
   await c.env.DB.prepare(
-    'UPDATE family_member SET review_daily_limit = ? WHERE id = ?',
-  ).bind(body.reviewDailyLimit, child.member_id).run()
-  return c.json({ reviewDailyLimit: body.reviewDailyLimit })
+    `UPDATE family_member SET ${sets.join(', ')} WHERE id = ?`,
+  ).bind(...binds).run()
+  const row = await c.env.DB.prepare(
+    'SELECT review_daily_limit, practice_limit FROM family_member WHERE id = ?',
+  ).bind(child.member_id).first<{ review_daily_limit: number; practice_limit: number }>()
+  return c.json({
+    reviewDailyLimit: row?.review_daily_limit ?? 10,
+    practiceLimit: row?.practice_limit ?? 10,
+  })
 })
 
 parent.get('/children/:id/report', async (c) => {

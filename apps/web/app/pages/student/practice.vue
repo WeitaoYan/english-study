@@ -266,10 +266,10 @@ async function start() {
         : route.query.mode === 'mistake'
           ? 'mistake'
           : 'unit'
-    // 复习题数由后端按家长设的每日限额算，前端不传；单元练习默认 10 题；
-    // 专项练习的题数由套题定，前端不传；错词重练的词单由后端现算，前端不传。
+    // 复习题数由后端按家长设的每日限额算，前端不传；单元练习题数由家长
+    // 设的每局题数定，前端也不传；专项练习的题数由套题定；错词重练的
+    // 词单由后端现算。
     const body: Record<string, unknown> = { mode }
-    if (mode === 'unit') body.limit = 10
     if (route.query.unitId) body.unitId = String(route.query.unitId)
     if (route.query.specialPracticeId) body.specialPracticeId = String(route.query.specialPracticeId)
     if (mode === 'unit' && !body.unitId) {

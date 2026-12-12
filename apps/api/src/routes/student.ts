@@ -44,7 +44,7 @@ const sessionSchema = z.object({
   // 专项练习：套题 id（mode=special 时必填）。
   specialPracticeId: z.string().optional(),
   // 复习模式的题数不由这里定：后端按家长设的每日限额与当日已答题数算；
-  // 单元模式不传时默认 10。
+  // 单元模式同样由家长设的每局题数定。limit 只作专项练习的上限参考。
   limit: z.number().int().min(1).max(50).optional(),
 })
 
@@ -57,6 +57,18 @@ async function getReviewDailyLimit(env: AppEnv['Bindings'], studentId: string): 
      ORDER BY fm.created_at LIMIT 1`,
   ).bind(studentId).first<{ review_daily_limit: number }>()
   const value = row?.review_daily_limit
+  return typeof value === 'number' && value >= 1 && value <= 50 ? value : 10
+}
+
+// 家长给孩子设的单元练习每局题数（默认 10），存在 family_member 上。
+async function getPracticeLimit(env: AppEnv['Bindings'], studentId: string): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT fm.practice_limit AS practice_limit
+     FROM family_member fm JOIN family f ON f.id = fm.family_id
+     WHERE fm.student_user_id = ? AND fm.status = 'active' AND fm.enabled = 1
+     ORDER BY fm.created_at LIMIT 1`,
+  ).bind(studentId).first<{ practice_limit: number }>()
+  const value = row?.practice_limit
   return typeof value === 'number' && value >= 1 && value <= 50 ? value : 10
 }
 
@@ -610,7 +622,9 @@ student.post('/practice/sessions', async (c) => {
         const last = (a.wm_last_review_time || '').localeCompare(b.wm_last_review_time || '')
         return last || byUnitOrder(a, b)
       })
-    selected = [...due, ...fresh, ...rest].slice(0, body.limit ?? 10)
+    // 单元练习每局题数由家长设定（默认 10），后端说了算，前端不传 limit。
+    const practiceLimit = await getPracticeLimit(c.env, user.id)
+    selected = [...due, ...fresh, ...rest].slice(0, practiceLimit)
     // 单元练习出题时也优先补没过关的核心题型。
     preferTypesByWord = await getUnpassedCoreTypeMap(c.env, user.id)
     if (!all.length) return c.json({ error: '该单元暂无启用单词' }, 404)

@@ -319,14 +319,19 @@ function accuracyTextClass(accuracy: number): string {
 const reviewDailyLimit = ref(10)
 const savedReviewDailyLimit = ref(10)
 const savingReviewLimit = ref(false)
+const practiceLimit = ref(10)
+const savedPracticeLimit = ref(10)
+const savingPracticeLimit = ref(false)
 
 async function loadReviewLimit() {
   try {
-    const result = await api.get<{ reviewDailyLimit: number }>(`/parent/children/${route.params.id}/settings`)
+    const result = await api.get<{ reviewDailyLimit: number; practiceLimit: number }>(`/parent/children/${route.params.id}/settings`)
     reviewDailyLimit.value = result.reviewDailyLimit || 10
     savedReviewDailyLimit.value = reviewDailyLimit.value
+    practiceLimit.value = result.practiceLimit || 10
+    savedPracticeLimit.value = practiceLimit.value
   } catch (error) {
-    toast.error(errorMessage(error, '复习设置加载失败'))
+    toast.error(errorMessage(error, '题数设置加载失败'))
   }
 }
 
@@ -347,6 +352,26 @@ async function saveReviewLimit() {
     toast.error(errorMessage(error, '保存失败'))
   } finally {
     savingReviewLimit.value = false
+  }
+}
+
+function clampPracticeLimit() {
+  if (!Number.isFinite(practiceLimit.value)) practiceLimit.value = savedPracticeLimit.value
+  practiceLimit.value = Math.min(50, Math.max(5, Math.round(practiceLimit.value)))
+}
+
+async function savePracticeLimit() {
+  if (savingPracticeLimit.value) return
+  clampPracticeLimit()
+  savingPracticeLimit.value = true
+  try {
+    await api.put(`/parent/children/${route.params.id}/settings`, { practiceLimit: practiceLimit.value })
+    savedPracticeLimit.value = practiceLimit.value
+    toast.success('已更新单元练习题数')
+  } catch (error) {
+    toast.error(errorMessage(error, '保存失败'))
+  } finally {
+    savingPracticeLimit.value = false
   }
 }
 
@@ -631,7 +656,7 @@ onMounted(() => {
           <div>
             <p class="eyebrow">每日复习</p>
             <h2 class="mt-1 section-title">每天复习多少题</h2>
-            <p class="mt-1 text-xs text-muted">只算复习模式的题目，不管新词单元练习；每天 0 点重置，到量后当天不再开复习局。</p>
+            <p class="mt-1 text-xs text-muted">只算复习模式的题目；每天 0 点重置，到量后当天不再开复习局。单元练习每局题数在下面单独设。</p>
           </div>
           <button class="btn-primary btn-sm" :disabled="savingReviewLimit || reviewDailyLimit === savedReviewDailyLimit" @click="saveReviewLimit">
             <Loader2 v-if="savingReviewLimit" :size="14" class="animate-spin" />
@@ -643,6 +668,26 @@ onMounted(() => {
           <input v-model.number="reviewDailyLimit" type="number" min="5" max="50" class="input w-20 text-center !py-2" @change="clampReviewLimit">
           <span class="text-xs text-muted">题 / 天（5–50）</span>
           <button class="btn-ghost btn-sm" :disabled="reviewDailyLimit >= 50" @click="reviewDailyLimit = Math.min(50, reviewDailyLimit + 5)">+ 5</button>
+        </div>
+      </section>
+
+      <section class="card mt-6 p-5 sm:p-6">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p class="eyebrow">单元练习</p>
+            <h2 class="mt-1 section-title">每局练习多少题</h2>
+            <p class="mt-1 text-xs text-muted">只算单元练习每局的题目；专项练习题数由套题本身定，错词重练由错词数定，都不受这个设置影响。</p>
+          </div>
+          <button class="btn-primary btn-sm" :disabled="savingPracticeLimit || practiceLimit === savedPracticeLimit" @click="savePracticeLimit">
+            <Loader2 v-if="savingPracticeLimit" :size="14" class="animate-spin" />
+            保存
+          </button>
+        </div>
+        <div class="mt-4 flex items-center gap-2">
+          <button class="btn-ghost btn-sm" :disabled="practiceLimit <= 5" @click="practiceLimit = Math.max(5, practiceLimit - 5)">− 5</button>
+          <input v-model.number="practiceLimit" type="number" min="5" max="50" class="input w-20 text-center !py-2" @change="clampPracticeLimit">
+          <span class="text-xs text-muted">题 / 局（5–50）</span>
+          <button class="btn-ghost btn-sm" :disabled="practiceLimit >= 50" @click="practiceLimit = Math.min(50, practiceLimit + 5)">+ 5</button>
         </div>
       </section>
 

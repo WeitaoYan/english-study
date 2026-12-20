@@ -1,0 +1,7 @@
+User-agent: *
+Disallow: /admin/
+Disallow: /parent/
+Disallow: /student/
+Disallow: /login
+Disallow: /register
+Allow: /$

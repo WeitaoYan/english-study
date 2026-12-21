@@ -3,12 +3,14 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  Crown,
   ListChecks,
   RefreshCw,
   ShieldCheck,
   Target,
   Volume2,
 } from 'lucide-vue-next'
+import { MEMBERSHIP_PLANS } from '@english-study/shared'
 
 definePageMeta({ layout: false })
 
@@ -53,6 +55,13 @@ const steps = [
   { no: '01', title: '家长凭邀请码注册', text: '本站为邀请制，拿到邀请码后用邮箱注册，一个账号管家里的孩子。' },
   { no: '02', title: '创建孩子账号', text: '孩子无需邮箱，由家长在自己账号内创建。' },
   { no: '03', title: '切换孩子视角开始练', text: '家长登录后点孩子卡片进入孩子视角，按课本练、按状态复习。' },
+]
+
+const membershipIncludes = [
+  '课本同步练习、螺旋复习、专项练习、错词重练全部可用',
+  '家长学习报告：进度、薄弱词、错题一目了然',
+  '一个会员全家孩子共用，不按孩子个数收费',
+  '到期后学习数据完整保留，续费后接着练',
 ]
 </script>
 
@@ -128,6 +137,56 @@ const steps = [
             <h3 class="mt-3 text-base font-semibold text-ink">{{ step.title }}</h3>
             <p class="mt-1.5 text-sm leading-relaxed text-muted">{{ step.text }}</p>
           </article>
+        </div>
+      </section>
+
+      <section class="mt-12">
+        <p class="eyebrow">会员与价格</p>
+        <h2 class="page-title mt-2">一个会员，全家孩子都能用。</h2>
+        <p class="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
+          注册后先有 14 天免费试用，功能完整开放。试用结束再决定要不要续费，
+          提前续费从原到期时间往后叠加，不吃亏。
+        </p>
+
+        <div class="mt-6 grid gap-4 md:grid-cols-2">
+          <article
+            v-for="plan in MEMBERSHIP_PLANS"
+            :key="plan.key"
+            class="card !rounded-2xl px-6 py-6"
+            :class="plan.key === 'yearly' ? '!border-forest/40 ring-1 ring-forest/20' : ''"
+          >
+            <div class="flex items-center justify-between">
+              <p class="flex items-center gap-2 text-sm font-semibold text-ink">
+                <Crown :size="16" class="text-gold" />
+                {{ plan.label }}会员
+              </p>
+              <span
+                v-if="plan.key === 'yearly'"
+                class="rounded-full bg-forest-soft px-2.5 py-0.5 text-[11px] font-medium text-forest"
+              >更划算</span>
+            </div>
+            <p class="mt-4">
+              <span class="font-display text-4xl tracking-tight text-ink">{{ plan.priceYuan }}</span>
+              <span class="ml-1 text-sm text-muted">元 / {{ plan.days }} 天</span>
+            </p>
+            <p class="mt-1.5 text-xs text-muted">
+              {{ plan.key === 'yearly' ? `折合每月约 ${(plan.priceYuan / 12).toFixed(2)} 元` : '先试一个月，顺手再续' }}
+            </p>
+          </article>
+        </div>
+
+        <div class="card mt-4 !rounded-2xl px-6 py-6">
+          <ul class="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+            <li v-for="item in membershipIncludes" :key="item" class="flex items-start gap-2.5 text-sm leading-relaxed text-ink">
+              <Check :size="16" :stroke-width="2.2" class="mt-0.5 shrink-0 text-forest" />
+              {{ item }}
+            </li>
+          </ul>
+          <p class="mt-5 border-t border-line/70 pt-4 text-xs leading-relaxed text-muted">
+            本站为邀请制小范围使用，续费通过联系管理员转账开通，转账后立即生效。
+            没有自动续费，不会偷偷扣费；到期不续，孩子只是暂时不能开始新练习，
+            家长仍可查看全部学习报告。
+          </p>
         </div>
       </section>
 

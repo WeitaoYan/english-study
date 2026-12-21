@@ -373,6 +373,14 @@ export interface StudentDashboard {
     correctCount: number
   }>
   calendar: CalendarDay[]
+  membership: MembershipInfo
+}
+
+// 家庭会员状态：到期后学生不能开新练习局，家长端查看不受限。
+export interface MembershipInfo {
+  expiresAt: string | null
+  active: boolean
+  daysLeft: number
 }
 
 export interface ProgressUnit extends Unit {

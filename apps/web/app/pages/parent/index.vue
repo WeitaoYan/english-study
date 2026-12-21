@@ -3,18 +3,20 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock3,
+  Crown,
   Gift,
   Loader2,
   Plus,
   Users,
 } from 'lucide-vue-next'
-import type { ChildSummary } from '@english-study/shared'
+import { formatDateTimeCN, type ChildSummary, type MembershipInfo } from '@english-study/shared'
 
 const api = useApi()
 const toast = useToast()
 const auth = useAuth()
 
 const children = ref<ChildSummary[]>([])
+const membership = ref<MembershipInfo | null>(null)
 const loading = ref(true)
 const createOpen = ref(false)
 const createForm = reactive({ nickname: '', relation: '孩子' })
@@ -29,8 +31,12 @@ const learnedToday = computed(() => children.value.filter((child) => child.today
 async function load() {
   loading.value = true
   try {
-    const response = await api.get<{ data: ChildSummary[] }>('/parent/children')
+    const [response, membershipResult] = await Promise.all([
+      api.get<{ data: ChildSummary[] }>('/parent/children'),
+      api.get<MembershipInfo>('/parent/membership').catch(() => null),
+    ])
     children.value = response.data || []
+    membership.value = membershipResult
   } catch (error) {
     toast.error(errorMessage(error, '孩子列表加载失败'))
   } finally {
@@ -94,6 +100,35 @@ onMounted(load)
         </button>
       </template>
     </PageHeader>
+
+    <section
+      v-if="membership && !membership.active"
+      class="mb-6 flex items-start gap-3 rounded-2xl border border-danger/20 bg-danger-soft px-4 py-3.5"
+    >
+      <Crown :size="17" class="mt-0.5 shrink-0 text-danger" />
+      <div class="text-xs leading-relaxed">
+        <p class="font-medium text-danger">会员已到期，孩子暂时不能开始新的练习</p>
+        <p class="mt-0.5 text-muted">
+          学习报告和已学内容都还在，不会丢失。续费请联系管理员，开通后立即恢复练习。
+        </p>
+      </div>
+    </section>
+    <section
+      v-else-if="membership && membership.daysLeft <= 7"
+      class="mb-6 flex items-start gap-3 rounded-2xl border border-clay/25 bg-clay-soft px-4 py-3.5"
+    >
+      <Crown :size="17" class="mt-0.5 shrink-0 text-clay" />
+      <div class="text-xs leading-relaxed">
+        <p class="font-medium text-ink">会员还剩 {{ membership.daysLeft }} 天</p>
+        <p class="mt-0.5 text-muted">
+          到期时间 {{ formatDateTimeCN(membership.expiresAt) }}，到期后孩子将不能开始新的练习。续费请联系管理员，提前续费从原到期时间往后叠加，不吃亏。
+        </p>
+      </div>
+    </section>
+    <p v-else-if="membership && membership.daysLeft <= 3650" class="mb-6 flex items-center gap-1.5 text-[11px] text-muted">
+      <Crown :size="12" />
+      会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）
+    </p>
 
     <LoadingBlock v-if="loading" :lines="5" label="正在读取孩子学习数据" />
 

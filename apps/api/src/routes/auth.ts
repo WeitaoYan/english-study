@@ -12,6 +12,7 @@ import {
   verifyPassword,
 } from '../lib/auth'
 import { normalizeInviteCode } from '../lib/invite'
+import { TRIAL_DAYS, trialExpiry } from '../lib/membership'
 import { uuid, nowIso } from '../lib/utils'
 
 const auth = new Hono<AppEnv>()
@@ -93,11 +94,19 @@ auth.post('/register', async (c) => {
   if (!claimed.meta.changes) {
     return c.json({ error: '该邀请码已被使用，请向管理员索取新的邀请码' }, 403)
   }
+  // 新家庭给试用期，试用流水一并记下，管理员后台能看到每个家庭的开通记录。
+  const expiresAt = trialExpiry()
   await c.env.DB.batch([
     c.env.DB.prepare(
       'INSERT INTO user (id, role, nickname, email, password_hash, enabled) VALUES (?, ?, ?, ?, ?, 1)',
     ).bind(id, 'parent', body.nickname, body.email, await hashPassword(body.password)),
-    c.env.DB.prepare('INSERT INTO family (id, parent_user_id) VALUES (?, ?)').bind(familyId, id),
+    c.env.DB.prepare(
+      'INSERT INTO family (id, parent_user_id, membership_expires_at) VALUES (?, ?, ?)',
+    ).bind(familyId, id, expiresAt),
+    c.env.DB.prepare(
+      `INSERT INTO membership_grant (id, family_id, days, note, granted_by, created_at, expires_at_after)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid('mg'), familyId, TRIAL_DAYS, '注册试用', 'system', nowIso(), expiresAt),
   ])
   const user = await c.env.DB.prepare('SELECT * FROM user WHERE id = ?').bind(id).first<UserRow>()
   if (!user) return c.json({ error: '注册失败，请稍后再试' }, 500)

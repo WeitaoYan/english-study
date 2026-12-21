@@ -16,6 +16,7 @@ import { getCalendar, getWordsForUnits, WORD_COLUMNS, MASTERY_COLUMNS, mapJoined
 import { mapWord } from '../lib/mappers'
 import { availableTypes } from '../lib/questions'
 import { enrichSpecialPractices } from '../lib/special'
+import { getParentMembership } from '../lib/membership'
 import { cnDayUtcRange, dateKeyInCN, nowIso, safeJson, startOfCNWeek, uuid } from '../lib/utils'
 
 const parent = new Hono<AppEnv>()
@@ -144,6 +145,18 @@ parent.get('/units', async (c) => {
       textbookName: row.textbook_name,
       grade: row.grade,
     })),
+  })
+})
+
+// 家长看自己家庭的会员状态（到期时间、剩余天数）。续费先走手动转账 +
+// 管理员后台开通，这里只读展示。
+parent.get('/membership', async (c) => {
+  const user = c.get('user')
+  const membership = await getParentMembership(c.env, user.id)
+  return c.json({
+    expiresAt: membership.expiresAt,
+    active: membership.active,
+    daysLeft: membership.daysLeft,
   })
 })
 

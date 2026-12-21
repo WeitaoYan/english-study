@@ -125,6 +125,20 @@ onMounted(() => {
     <LoadingBlock v-if="loading" :lines="5" label="正在整理今天的学习计划" />
 
     <template v-else-if="data">
+      <section
+        v-if="!data.membership.active"
+        class="mb-6 rounded-2xl border border-danger/20 bg-danger-soft px-4 py-3.5 text-xs leading-relaxed"
+      >
+        <p class="font-medium text-danger">会员已到期，暂时不能开始新的练习</p>
+        <p class="mt-0.5 text-muted">你学过的内容都还在。请让家长联系管理员续费，开通后就能继续练了。</p>
+      </section>
+      <section
+        v-else-if="data.membership.daysLeft <= 7"
+        class="mb-6 rounded-2xl border border-clay/25 bg-clay-soft px-4 py-3.5 text-xs leading-relaxed"
+      >
+        <p class="font-medium text-ink">会员还剩 {{ data.membership.daysLeft }} 天</p>
+        <p class="mt-0.5 text-muted">提醒家长及时续费，免得到期后不能练习。</p>
+      </section>
       <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
           label="今日待复习"

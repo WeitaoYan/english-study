@@ -7,6 +7,7 @@ import { parseBody, queryInt } from '../lib/http'
 import { mapWord } from '../lib/mappers'
 import { parseCsv, parseListCell } from '../lib/csv'
 import { generateInviteCode } from '../lib/invite'
+import { extendExpiry, membershipInfo } from '../lib/membership'
 import { safeJson, uuid, nowIso } from '../lib/utils'
 import { enrichWordWithAI } from '../lib/ai'
 import { downloadVerifiedMp3, listAudioCandidates } from '../lib/audio-sources'
@@ -1819,6 +1820,89 @@ admin.post('/invite-codes/:id/revoke', async (c) => {
     'UPDATE invite_code SET revoked_at = ? WHERE id = ? AND used_by IS NULL AND revoked_at IS NULL',
   ).bind(nowIso(), row.id).run()
   return c.json({ ok: true })
+})
+
+// 会员管理：会员挂在家庭上。收款先走手动转账，管理员在这里给家庭开通/延长，
+// 每次操作记流水（天数、备注、操作人），对账和纠错都靠流水。
+admin.get('/memberships', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT f.id AS family_id, f.membership_expires_at AS expires_at, f.created_at AS family_created_at,
+       u.nickname AS parent_nickname, u.email AS parent_email,
+       (SELECT GROUP_CONCAT(cu.nickname, '、') FROM family_member fm
+          JOIN user cu ON cu.id = fm.student_user_id
+          WHERE fm.family_id = f.id AND fm.status = 'active') AS children_names
+     FROM family f
+     JOIN user u ON u.id = f.parent_user_id
+     ORDER BY f.membership_expires_at IS NULL DESC, f.membership_expires_at ASC`,
+  ).all<{
+    family_id: string
+    expires_at: string | null
+    family_created_at: string
+    parent_nickname: string
+    parent_email: string | null
+    children_names: string | null
+  }>()
+  return c.json({
+    data: (results || []).map((row) => ({
+      familyId: row.family_id,
+      parentNickname: row.parent_nickname,
+      parentEmail: row.parent_email,
+      childrenNames: row.children_names,
+      familyCreatedAt: row.family_created_at,
+      ...membershipInfo(row.expires_at),
+    })),
+  })
+})
+
+admin.post('/memberships/:familyId/extend', async (c) => {
+  const adminUser = c.get('user')
+  const body = await parseBody(c, z.object({
+    days: z.number().int().min(-3650).max(3650).refine((value) => value !== 0, '天数不能为 0'),
+    note: z.string().trim().max(200).optional(),
+  }))
+  const family = await c.env.DB.prepare(
+    'SELECT id, membership_expires_at FROM family WHERE id = ?',
+  ).bind(c.req.param('familyId')).first<{ id: string; membership_expires_at: string | null }>()
+  if (!family) return c.json({ error: '家庭不存在' }, 404)
+  const expiresAt = extendExpiry(family.membership_expires_at, body.days)
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE family SET membership_expires_at = ? WHERE id = ?')
+      .bind(expiresAt, family.id),
+    c.env.DB.prepare(
+      `INSERT INTO membership_grant (id, family_id, days, note, granted_by, created_at, expires_at_after)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid('mg'), family.id, body.days, body.note || null, adminUser.id, nowIso(), expiresAt),
+  ])
+  return c.json({ familyId: family.id, ...membershipInfo(expiresAt) })
+})
+
+admin.get('/memberships/:familyId/grants', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT mg.id, mg.days, mg.note, mg.created_at, mg.expires_at_after,
+       u.nickname AS granted_by_nickname
+     FROM membership_grant mg
+     LEFT JOIN user u ON u.id = mg.granted_by
+     WHERE mg.family_id = ?
+     ORDER BY mg.created_at DESC
+     LIMIT 100`,
+  ).bind(c.req.param('familyId')).all<{
+    id: string
+    days: number
+    note: string | null
+    created_at: string
+    expires_at_after: string
+    granted_by_nickname: string | null
+  }>()
+  return c.json({
+    data: (results || []).map((row) => ({
+      id: row.id,
+      days: row.days,
+      note: row.note,
+      createdAt: row.created_at,
+      expiresAtAfter: row.expires_at_after,
+      grantedBy: row.granted_by_nickname || '系统',
+    })),
+  })
 })
 
 export default admin

@@ -6,6 +6,7 @@ import {
   BookOpen,
   Calculator,
   ChevronRight,
+  Crown,
   Gift,
   GraduationCap,
   Image as ImageIcon,
@@ -81,6 +82,7 @@ const adminNav: NavItem[] = [
   { label: '题库管理', to: '/admin/questions', icon: ListChecks },
   { label: '用户与家庭', to: '/admin/users', icon: Users },
   { label: '邀请码', to: '/admin/invite-codes', icon: Ticket },
+  { label: '会员管理', to: '/admin/memberships', icon: Crown },
 ]
 
 const navItems = computed(() => {

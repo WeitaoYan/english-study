@@ -9,6 +9,7 @@ import { getCore3MasteredWordIds, getUnpassedCoreTypeMap, type CoreType } from '
 import { applyManualQuestion, availableTypes, buildQuestions, chooseType, expectedAnswer, explanationForRow, maskWordInPhrase, type ManualQuestion } from '../lib/questions'
 import { enrichSpecialPractices, getSpecialPracticeForStudent } from '../lib/special'
 import { getTopErrorWords } from '../lib/mistakes'
+import { getStudentMembership } from '../lib/membership'
 import { isQuestionType, mapWord } from '../lib/mappers'
 import {
   currentStreak,
@@ -232,6 +233,7 @@ student.get('/dashboard', async (c) => {
       correctCount: row.correct_count,
     })),
     calendar,
+    membership: await getStudentMembership(c.env, user.id),
   })
 })
 
@@ -405,6 +407,12 @@ student.get('/review', async (c) => {
 student.post('/practice/sessions', async (c) => {
   const user = c.get('user')
   const body = await parseBody(c, sessionSchema)
+  // 会员门槛：家庭会员到期后不能开新局（四种模式都卡）；已开的局答题不受影响，
+  // 能答完结算。家长端查看报告、设置等不受限。
+  const membership = await getStudentMembership(c.env, user.id)
+  if (!membership.active) {
+    return c.json({ error: '会员已到期，暂时不能练习，请让家长联系管理员续费' }, 403)
+  }
   const now = nowIso()
   let selected: JoinedWordRow[] = []
   let unitId: string | null = body.unitId || null

@@ -6,7 +6,7 @@ import { hashPassword, requireAuth, requireRole } from '../lib/auth'
 import { parseBody, queryInt } from '../lib/http'
 import { mapWord } from '../lib/mappers'
 import { parseCsv, parseListCell } from '../lib/csv'
-import { generateInviteCode } from '../lib/invite'
+import { generateInviteCode, generateRedemptionCode } from '../lib/invite'
 import { extendExpiry, membershipInfo } from '../lib/membership'
 import { safeJson, uuid, nowIso } from '../lib/utils'
 import { enrichWordWithAI } from '../lib/ai'
@@ -1903,6 +1903,90 @@ admin.get('/memberships/:familyId/grants', async (c) => {
       grantedBy: row.granted_by_nickname || '系统',
     })),
   })
+})
+
+// 会员兑换码：管理员生成后发给家长，家长在家长端自助兑换续会员，一个码只能用一次。
+// 面额天数对应定价档位（月付 30 / 年付 365）或自定义；未使用的可作废。
+interface RedemptionCodeRow {
+  id: string
+  code: string
+  days: number
+  note: string | null
+  created_at: string
+  used_by_family_id: string | null
+  used_at: string | null
+  revoked_at: string | null
+  used_by_nickname: string | null
+  used_by_email: string | null
+}
+
+function mapRedemptionCode(row: RedemptionCodeRow) {
+  return {
+    id: row.id,
+    code: row.code,
+    days: row.days,
+    note: row.note,
+    createdAt: row.created_at,
+    status: row.used_by_family_id ? 'used' : row.revoked_at ? 'revoked' : 'unused',
+    usedByNickname: row.used_by_nickname,
+    usedByEmail: row.used_by_email,
+    usedAt: row.used_at,
+    revokedAt: row.revoked_at,
+  }
+}
+
+admin.get('/redemption-codes', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT rc.id, rc.code, rc.days, rc.note, rc.created_at, rc.used_by_family_id,
+       rc.used_at, rc.revoked_at,
+       u.nickname AS used_by_nickname, u.email AS used_by_email
+     FROM redemption_code rc
+     LEFT JOIN user u ON u.id = rc.used_by_user_id
+     ORDER BY rc.created_at DESC
+     LIMIT 200`,
+  ).all<RedemptionCodeRow>()
+  return c.json({ data: (results || []).map(mapRedemptionCode) })
+})
+
+admin.post('/redemption-codes', async (c) => {
+  const adminUser = c.get('user')
+  const body = await parseBody(c, z.object({
+    days: z.number().int().min(1).max(3650),
+    count: z.number().int().min(1).max(20).default(1),
+    note: z.string().trim().max(100).optional(),
+  }))
+  const now = nowIso()
+  const created: Array<{ id: string; code: string; days: number }> = []
+  // 逐个插入，撞上已有码（概率极低）就换一个重试，不整批失败。
+  for (let i = 0; i < body.count; i++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const id = uuid('rc')
+      const code = generateRedemptionCode()
+      try {
+        await c.env.DB.prepare(
+          'INSERT INTO redemption_code (id, code, days, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).bind(id, code, body.days, body.note || null, adminUser.id, now).run()
+        created.push({ id, code, days: body.days })
+        break
+      } catch (error) {
+        if (attempt === 4) throw error
+      }
+    }
+  }
+  return c.json({ data: created }, 201)
+})
+
+admin.post('/redemption-codes/:id/revoke', async (c) => {
+  const row = await c.env.DB.prepare(
+    'SELECT id, used_by_family_id, revoked_at FROM redemption_code WHERE id = ?',
+  ).bind(c.req.param('id')).first<{ id: string; used_by_family_id: string | null; revoked_at: string | null }>()
+  if (!row) return c.json({ error: '兑换码不存在' }, 404)
+  if (row.used_by_family_id) return c.json({ error: '该兑换码已被使用，不能作废' }, 409)
+  if (row.revoked_at) return c.json({ error: '该兑换码已作废' }, 409)
+  await c.env.DB.prepare(
+    'UPDATE redemption_code SET revoked_at = ? WHERE id = ? AND used_by_family_id IS NULL AND revoked_at IS NULL',
+  ).bind(nowIso(), row.id).run()
+  return c.json({ ok: true })
 })
 
 export default admin

@@ -411,7 +411,7 @@ student.post('/practice/sessions', async (c) => {
   // 能答完结算。家长端查看报告、设置等不受限。
   const membership = await getStudentMembership(c.env, user.id)
   if (!membership.active) {
-    return c.json({ error: '会员已到期，暂时不能练习，请让家长联系管理员续费' }, 403)
+    return c.json({ error: '会员已到期，暂时不能练习，请让家长在家长端续费' }, 403)
   }
   const now = nowIso()
   let selected: JoinedWordRow[] = []

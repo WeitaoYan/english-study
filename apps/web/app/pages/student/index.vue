@@ -130,7 +130,7 @@ onMounted(() => {
         class="mb-6 rounded-2xl border border-danger/20 bg-danger-soft px-4 py-3.5 text-xs leading-relaxed"
       >
         <p class="font-medium text-danger">会员已到期，暂时不能开始新的练习</p>
-        <p class="mt-0.5 text-muted">你学过的内容都还在。请让家长联系管理员续费，开通后就能继续练了。</p>
+        <p class="mt-0.5 text-muted">你学过的内容都还在。请让家长在家长端续费（有兑换码可自助兑换），开通后就能继续练了。</p>
       </section>
       <section
         v-else-if="data.membership.daysLeft <= 7"

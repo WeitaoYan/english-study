@@ -16,7 +16,8 @@ import { getCalendar, getWordsForUnits, WORD_COLUMNS, MASTERY_COLUMNS, mapJoined
 import { mapWord } from '../lib/mappers'
 import { availableTypes } from '../lib/questions'
 import { enrichSpecialPractices } from '../lib/special'
-import { getParentMembership } from '../lib/membership'
+import { extendExpiry, getParentMembership, membershipInfo } from '../lib/membership'
+import { formatCode, normalizeInviteCode } from '../lib/invite'
 import { cnDayUtcRange, dateKeyInCN, nowIso, safeJson, startOfCNWeek, uuid } from '../lib/utils'
 
 const parent = new Hono<AppEnv>()
@@ -148,8 +149,8 @@ parent.get('/units', async (c) => {
   })
 })
 
-// 家长看自己家庭的会员状态（到期时间、剩余天数）。续费先走手动转账 +
-// 管理员后台开通，这里只读展示。
+// 家长看自己家庭的会员状态（到期时间、剩余天数）。续费可联系管理员转账开通，
+// 也可用管理员发放的兑换码自助兑换（见下面的 redeem）。
 parent.get('/membership', async (c) => {
   const user = c.get('user')
   const membership = await getParentMembership(c.env, user.id)
@@ -158,6 +159,109 @@ parent.get('/membership', async (c) => {
     active: membership.active,
     daysLeft: membership.daysLeft,
   })
+})
+
+// 兑换码自助续费：一个码只能用一次，兑换成功立即延长家庭会员
+// （未到期从原到期时间叠加，已到期从现在起算），并记 membership_grant 流水。
+// 防猜码：同一家长近 1 小时兑换失败满 10 次后暂停兑换 1 小时。
+const REDEEM_FAIL_LIMIT = 10
+const REDEEM_WINDOW_MS = 60 * 60 * 1000
+
+parent.post('/membership/redeem', async (c) => {
+  const user = c.get('user')
+  const body = await parseBody(c, z.object({
+    code: z.string({ error: '请填写兑换码' }).trim().min(1, '请填写兑换码').max(32),
+  }))
+
+  const windowStart = new Date(Date.now() - REDEEM_WINDOW_MS).toISOString()
+  const fails = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS total FROM redemption_attempt WHERE user_id = ? AND created_at >= ?',
+  ).bind(user.id, windowStart).first<{ total: number }>()
+  if ((fails?.total || 0) >= REDEEM_FAIL_LIMIT) {
+    return c.json({ error: '兑换尝试次数过多，请 1 小时后再试' }, 429)
+  }
+
+  const recordFail = async () => {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        'INSERT INTO redemption_attempt (id, user_id, created_at) VALUES (?, ?, ?)',
+      ).bind(uuid('ra'), user.id, nowIso()),
+      // 顺手清理一天前的失败记录，表不会无限长。
+      c.env.DB.prepare('DELETE FROM redemption_attempt WHERE created_at < ?')
+        .bind(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()),
+    ])
+  }
+
+  const code = normalizeInviteCode(body.code)
+  const row = code
+    ? await c.env.DB.prepare(
+      'SELECT id, code, days, note, used_by_family_id, revoked_at FROM redemption_code WHERE code = ?',
+    ).bind(code).first<{
+      id: string
+      code: string
+      days: number
+      note: string | null
+      used_by_family_id: string | null
+      revoked_at: string | null
+    }>()
+    : null
+  if (!row) {
+    await recordFail()
+    return c.json({ error: '兑换码不正确，请核对后重试' }, 400)
+  }
+  if (row.used_by_family_id) {
+    await recordFail()
+    return c.json({ error: '该兑换码已被使用，不能重复兑换' }, 409)
+  }
+  if (row.revoked_at) {
+    await recordFail()
+    return c.json({ error: '该兑换码已作废，请联系管理员' }, 409)
+  }
+
+  const familyId = await ensureFamily(c.env, user.id)
+  const family = await c.env.DB.prepare(
+    'SELECT id, membership_expires_at FROM family WHERE id = ?',
+  ).bind(familyId).first<{ id: string; membership_expires_at: string | null }>()
+  const expiresAt = extendExpiry(family?.membership_expires_at ?? null, row.days)
+  const now = nowIso()
+
+  // 先原子占用兑换码：并发下只有一个请求能占用成功，其余按已被使用处理。
+  const claim = await c.env.DB.prepare(
+    `UPDATE redemption_code
+     SET used_by_family_id = ?, used_by_user_id = ?, used_at = ?
+     WHERE id = ? AND used_by_family_id IS NULL AND revoked_at IS NULL`,
+  ).bind(familyId, user.id, now, row.id).run()
+  if (!claim.meta.changes) {
+    await recordFail()
+    return c.json({ error: '该兑换码已被使用，不能重复兑换' }, 409)
+  }
+
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE family SET membership_expires_at = ? WHERE id = ?')
+        .bind(expiresAt, familyId),
+      c.env.DB.prepare(
+        `INSERT INTO membership_grant (id, family_id, days, note, granted_by, created_at, expires_at_after)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        uuid('mg'),
+        familyId,
+        row.days,
+        `兑换码续费（${formatCode(row.code)}）${row.note ? `· ${row.note}` : ''}`,
+        user.id,
+        now,
+        expiresAt,
+      ),
+    ])
+  } catch (error) {
+    // 延长失败就把码退回未使用状态，不能让家长白白损失一个码。
+    await c.env.DB.prepare(
+      'UPDATE redemption_code SET used_by_family_id = NULL, used_by_user_id = NULL, used_at = NULL WHERE id = ?',
+    ).bind(row.id).run()
+    throw error
+  }
+
+  return c.json({ days: row.days, ...membershipInfo(expiresAt) })
 })
 
 parent.get('/children', async (c) => {

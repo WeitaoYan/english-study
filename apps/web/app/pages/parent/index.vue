@@ -7,6 +7,7 @@ import {
   Gift,
   Loader2,
   Plus,
+  TicketPercent,
   Users,
 } from 'lucide-vue-next'
 import { formatDateTimeCN, MEMBERSHIP_PRICE_TEXT, type ChildSummary, type MembershipInfo } from '@english-study/shared'
@@ -23,6 +24,10 @@ const createForm = reactive({ nickname: '', relation: '孩子' })
 const creating = ref(false)
 const createError = ref('')
 const switchingId = ref('')
+const redeemOpen = ref(false)
+const redeemCode = ref('')
+const redeeming = ref(false)
+const redeemError = ref('')
 
 const activeChildren = computed(() => children.value.filter((child) => child.status === 'active'))
 const totalPending = computed(() => children.value.reduce((sum, child) => sum + child.pendingRewards, 0))
@@ -83,6 +88,29 @@ async function switchToChild(child: ChildSummary) {
   }
 }
 
+async function redeem() {
+  if (redeeming.value) return
+  redeemError.value = ''
+  if (!redeemCode.value.trim()) {
+    redeemError.value = '请填写兑换码'
+    return
+  }
+  redeeming.value = true
+  try {
+    const result = await api.post<MembershipInfo & { days: number }>('/parent/membership/redeem', {
+      code: redeemCode.value.trim(),
+    })
+    membership.value = result
+    redeemOpen.value = false
+    redeemCode.value = ''
+    toast.success(`兑换成功，会员已延长 ${result.days} 天，有效至 ${formatDateTimeCN(result.expiresAt)}`)
+  } catch (error) {
+    redeemError.value = errorMessage(error, '兑换失败，请稍后再试')
+  } finally {
+    redeeming.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -106,30 +134,43 @@ onMounted(load)
       class="mb-6 flex items-start gap-3 rounded-2xl border border-danger/20 bg-danger-soft px-4 py-3.5"
     >
       <Crown :size="17" class="mt-0.5 shrink-0 text-danger" />
-      <div class="text-xs leading-relaxed">
+      <div class="min-w-0 flex-1 text-xs leading-relaxed">
         <p class="font-medium text-danger">会员已到期，孩子暂时不能开始新的练习</p>
         <p class="mt-0.5 text-muted">
           学习报告和已学内容都还在，不会丢失。续费 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用；
-          联系管理员转账开通，开通后立即恢复练习。
+          有兑换码可在这里自助兑换、立即恢复练习，也可以联系管理员转账开通。
         </p>
       </div>
+      <button class="btn-primary btn-sm shrink-0" @click="redeemOpen = true">
+        <TicketPercent :size="14" />
+        兑换码续费
+      </button>
     </section>
     <section
       v-else-if="membership && membership.daysLeft <= 7"
       class="mb-6 flex items-start gap-3 rounded-2xl border border-clay/25 bg-clay-soft px-4 py-3.5"
     >
       <Crown :size="17" class="mt-0.5 shrink-0 text-clay" />
-      <div class="text-xs leading-relaxed">
+      <div class="min-w-0 flex-1 text-xs leading-relaxed">
         <p class="font-medium text-ink">会员还剩 {{ membership.daysLeft }} 天</p>
         <p class="mt-0.5 text-muted">
           到期时间 {{ formatDateTimeCN(membership.expiresAt) }}，到期后孩子将不能开始新的练习。
-          续费 {{ MEMBERSHIP_PRICE_TEXT }}，联系管理员转账开通；提前续费从原到期时间往后叠加，不吃亏。
+          续费 {{ MEMBERSHIP_PRICE_TEXT }}，有兑换码可在这里自助兑换，也可以联系管理员转账开通；
+          提前续费从原到期时间往后叠加，不吃亏。
         </p>
       </div>
+      <button class="btn-primary btn-sm shrink-0" @click="redeemOpen = true">
+        <TicketPercent :size="14" />
+        兑换码续费
+      </button>
     </section>
-    <p v-else-if="membership && membership.daysLeft <= 3650" class="mb-6 flex items-center gap-1.5 text-[11px] text-muted">
+    <p v-else-if="membership && membership.daysLeft <= 3650" class="mb-6 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted">
       <Crown :size="12" />
       会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）· 续费 {{ MEMBERSHIP_PRICE_TEXT }}
+      <button class="btn-ghost btn-sm ml-1" @click="redeemOpen = true">
+        <TicketPercent :size="13" />
+        兑换码续费
+      </button>
     </p>
 
     <LoadingBlock v-if="loading" :lines="5" label="正在读取孩子学习数据" />
@@ -280,6 +321,40 @@ onMounted(load)
         <button class="btn-primary" :disabled="creating" @click="createChild">
           <Loader2 v-if="creating" :size="15" class="animate-spin" />
           创建孩子账号
+        </button>
+      </template>
+    </Modal>
+
+    <Modal
+      :open="redeemOpen"
+      title="兑换码续费"
+      description="输入管理员发放的兑换码，兑换成功立即延长全家会员。提前兑换从原到期时间往后叠加，不吃亏；一个兑换码只能用一次。"
+      @close="redeemOpen = false"
+    >
+      <div class="space-y-4">
+        <div>
+          <label class="label" for="redeem-code">兑换码</label>
+          <input
+            id="redeem-code"
+            v-model="redeemCode"
+            class="input font-mono uppercase tracking-widest"
+            type="text"
+            placeholder="例如：ABCD-EFGH-JKMN"
+            maxlength="32"
+            autocomplete="off"
+            @keyup.enter="redeem"
+          >
+        </div>
+        <p v-if="redeemError" class="rounded-xl border border-danger/15 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+          {{ redeemError }}
+        </p>
+      </div>
+      <template #footer>
+        <button class="btn-secondary" @click="redeemOpen = false">取消</button>
+        <button class="btn-primary" :disabled="redeeming" @click="redeem">
+          <Loader2 v-if="redeeming" :size="15" class="animate-spin" />
+          <TicketPercent v-else :size="15" />
+          立即兑换
         </button>
       </template>
     </Modal>

@@ -383,7 +383,7 @@ export interface MembershipInfo {
   daysLeft: number
 }
 
-// 会员定价（2026-12-21 定）：手动转账 + 管理员后台开通，无自动续费。
+// 会员定价（2026-12-21 定）：手动转账 + 管理员后台开通或发放兑换码自助兑换，无自动续费。
 // 价格只作展示与对账参考，改价改这里一处。
 export const MEMBERSHIP_PLANS = [
   { key: 'monthly', label: '月付', days: 30, priceYuan: 9.9 },

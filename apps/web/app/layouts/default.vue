@@ -19,6 +19,7 @@ import {
   Settings,
   ShieldCheck,
   Ticket,
+  TicketPercent,
   Users,
   Volume2,
 } from 'lucide-vue-next'
@@ -83,6 +84,7 @@ const adminNav: NavItem[] = [
   { label: '用户与家庭', to: '/admin/users', icon: Users },
   { label: '邀请码', to: '/admin/invite-codes', icon: Ticket },
   { label: '会员管理', to: '/admin/memberships', icon: Crown },
+  { label: '兑换码', to: '/admin/redemption-codes', icon: TicketPercent },
 ]
 
 const navItems = computed(() => {

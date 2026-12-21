@@ -67,7 +67,7 @@ const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('请输入正确的邮箱'),
   nickname: z.string().trim().min(1, '请填写昵称').max(50),
   password: z.string().min(6, '密码至少 6 位').max(100),
-  inviteCode: z.string({ required_error: '请填写邀请码' }).trim().min(1, '请填写邀请码').max(32),
+  inviteCode: z.string({ error: '请填写邀请码' }).trim().min(1, '请填写邀请码').max(32),
 })
 
 auth.post('/register', async (c) => {

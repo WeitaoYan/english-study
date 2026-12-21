@@ -143,7 +143,7 @@ const membershipIncludes = [
       <section class="mt-12">
         <p class="eyebrow">会员与价格</p>
         <h2 class="page-title mt-2">一个会员，全家孩子都能用。</h2>
-        <p class="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
+        <p class="mt-3 text-sm leading-relaxed text-muted">
           注册后先有 14 天免费试用，功能完整开放。试用结束再决定要不要续费，
           提前续费从原到期时间往后叠加，不吃亏。
         </p>

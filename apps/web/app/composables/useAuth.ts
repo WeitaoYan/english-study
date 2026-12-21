@@ -55,7 +55,7 @@ export function useAuth() {
     }
   }
 
-  async function register(email: string, nickname: string, password: string) {
+  async function register(email: string, nickname: string, password: string, inviteCode: string) {
     loading.value = true
     const api = useApi()
     try {
@@ -63,6 +63,7 @@ export function useAuth() {
         email,
         nickname,
         password,
+        inviteCode,
       })
       applySession(response.user, response.token)
       return response.user

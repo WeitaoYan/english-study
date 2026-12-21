@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  Ticket,
   Users,
   Volume2,
 } from 'lucide-vue-next'
@@ -79,6 +80,7 @@ const adminNav: NavItem[] = [
   { label: '音频审核', to: '/admin/audio-review', icon: Volume2 },
   { label: '题库管理', to: '/admin/questions', icon: ListChecks },
   { label: '用户与家庭', to: '/admin/users', icon: Users },
+  { label: '邀请码', to: '/admin/invite-codes', icon: Ticket },
 ]
 
 const navItems = computed(() => {

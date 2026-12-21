@@ -50,7 +50,7 @@ const highlights = [
 ]
 
 const steps = [
-  { no: '01', title: '家长用邮箱注册', text: '注册后进入家长端，一个账号管家里的孩子。' },
+  { no: '01', title: '家长凭邀请码注册', text: '本站为邀请制，拿到邀请码后用邮箱注册，一个账号管家里的孩子。' },
   { no: '02', title: '创建孩子账号', text: '孩子无需邮箱，由家长在自己账号内创建。' },
   { no: '03', title: '切换孩子视角开始练', text: '家长登录后点孩子卡片进入孩子视角，按课本练、按状态复习。' },
 ]
@@ -94,7 +94,7 @@ const steps = [
           </NuxtLink>
           <template v-else>
             <NuxtLink to="/register" class="btn-primary w-full !py-3 sm:w-auto">
-              家长注册，免费开始
+              家长注册（凭邀请码）
               <ArrowRight :size="16" />
             </NuxtLink>
             <NuxtLink to="/login" class="btn-secondary w-full !py-3 sm:w-auto">已有账号，去登录</NuxtLink>

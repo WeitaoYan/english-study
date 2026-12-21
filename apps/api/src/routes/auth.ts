@@ -11,7 +11,8 @@ import {
   setAuthCookie,
   verifyPassword,
 } from '../lib/auth'
-import { uuid } from '../lib/utils'
+import { normalizeInviteCode } from '../lib/invite'
+import { uuid, nowIso } from '../lib/utils'
 
 const auth = new Hono<AppEnv>()
 
@@ -60,21 +61,38 @@ auth.post('/login', async (c) => {
   return c.json({ user: publicUser(user), token })
 })
 
-// 家长用邮箱注册：只注册家长角色。孩子账号不走注册，由家长在自己账号内创建。
+// 家长用邮箱注册：只注册家长角色，且必须持有管理员发放的邀请码（一个码用一次）。
+// 孩子账号不走注册，由家长在自己账号内创建，不需要邀请码。
 const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('请输入正确的邮箱'),
   nickname: z.string().trim().min(1, '请填写昵称').max(50),
   password: z.string().min(6, '密码至少 6 位').max(100),
+  inviteCode: z.string().trim().min(1, '请填写邀请码').max(32),
 })
 
 auth.post('/register', async (c) => {
   const body = await parseBody(c, registerSchema)
+  const code = normalizeInviteCode(body.inviteCode)
+  const invite = await c.env.DB.prepare(
+    'SELECT id, used_by, revoked_at FROM invite_code WHERE code = ?',
+  ).bind(code).first<{ id: string; used_by: string | null; revoked_at: string | null }>()
+  if (!invite) return c.json({ error: '邀请码不正确，请核对后重试' }, 403)
+  if (invite.used_by) return c.json({ error: '该邀请码已被使用，请向管理员索取新的邀请码' }, 403)
+  if (invite.revoked_at) return c.json({ error: '该邀请码已作废，请向管理员索取新的邀请码' }, 403)
   const existing = await c.env.DB.prepare(
     'SELECT id FROM user WHERE lower(email) = lower(?)',
   ).bind(body.email).first<{ id: string }>()
   if (existing) return c.json({ error: '该邮箱已注册，请直接登录' }, 409)
   const id = uuid('u')
   const familyId = uuid('f')
+  // 原子占用邀请码：条件更新保证同一码并发注册时只有一个能成功，
+  // 先占用再建账号，建账号失败时码已消耗，由管理员补发。
+  const claimed = await c.env.DB.prepare(
+    'UPDATE invite_code SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL AND revoked_at IS NULL',
+  ).bind(id, nowIso(), invite.id).run()
+  if (!claimed.meta.changes) {
+    return c.json({ error: '该邀请码已被使用，请向管理员索取新的邀请码' }, 403)
+  }
   await c.env.DB.batch([
     c.env.DB.prepare(
       'INSERT INTO user (id, role, nickname, email, password_hash, enabled) VALUES (?, ?, ?, ?, ?, 1)',

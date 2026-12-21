@@ -3,18 +3,25 @@ import { ArrowRight, BookOpen, Loader2 } from 'lucide-vue-next'
 
 definePageMeta({ layout: false })
 
+const route = useRoute()
 const auth = useAuth()
 const toast = useToast()
 
 const email = ref('')
 const nickname = ref('')
 const password = ref('')
+// 管理员发的注册链接可带 ?code=XXXX-XXXX，自动预填邀请码。
+const inviteCode = ref(typeof route.query.code === 'string' ? route.query.code : '')
 const error = ref('')
 const submitting = ref(false)
 
 async function submit() {
   if (submitting.value) return
   error.value = ''
+  if (!inviteCode.value.trim()) {
+    error.value = '请填写邀请码'
+    return
+  }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) {
     error.value = '请输入正确的邮箱'
     return
@@ -29,7 +36,7 @@ async function submit() {
   }
   submitting.value = true
   try {
-    await auth.register(email.value.trim().toLowerCase(), nickname.value.trim(), password.value)
+    await auth.register(email.value.trim().toLowerCase(), nickname.value.trim(), password.value, inviteCode.value.trim())
     toast.success('注册成功，已进入家长端')
     await navigateTo('/parent')
   } catch (err) {
@@ -54,13 +61,26 @@ async function submit() {
       </div>
 
       <p class="eyebrow mt-9">家长注册</p>
-      <h2 class="mt-2 font-display text-3xl tracking-tight text-ink">用邮箱创建家长账号</h2>
+      <h2 class="mt-2 font-display text-3xl tracking-tight text-ink">凭邀请码创建家长账号</h2>
       <p class="mt-2.5 text-sm leading-relaxed text-muted">
-        注册后进入家长端，在自己账号内创建孩子账号；孩子无需邮箱，家长登录后可切换到孩子视角，
+        本站为邀请制，注册需要管理员发放的邀请码，一个码只能用一次。注册后进入家长端，
+        在自己账号内创建孩子账号；孩子无需邮箱，家长登录后可切换到孩子视角，
         每个孩子各自完成自己的练习与复习。
       </p>
 
       <form class="mt-8 space-y-4" @submit.prevent="submit">
+        <div>
+          <label class="label" for="inviteCode">邀请码</label>
+          <input
+            id="inviteCode"
+            v-model="inviteCode"
+            class="input uppercase"
+            type="text"
+            autocomplete="off"
+            placeholder="例如：ABCD-EFGH"
+            maxlength="32"
+          >
+        </div>
         <div>
           <label class="label" for="email">邮箱</label>
           <input

@@ -6,6 +6,7 @@ import { hashPassword, requireAuth, requireRole } from '../lib/auth'
 import { parseBody, queryInt } from '../lib/http'
 import { mapWord } from '../lib/mappers'
 import { parseCsv, parseListCell } from '../lib/csv'
+import { generateInviteCode } from '../lib/invite'
 import { safeJson, uuid, nowIso } from '../lib/utils'
 import { enrichWordWithAI } from '../lib/ai'
 import { downloadVerifiedMp3, listAudioCandidates } from '../lib/audio-sources'
@@ -1737,6 +1738,86 @@ admin.delete('/families/:familyId/members/:memberId', async (c) => {
   await c.env.DB.prepare(
     'DELETE FROM family_member WHERE id = ? AND family_id = ?',
   ).bind(c.req.param('memberId'), c.req.param('familyId')).run()
+  return c.json({ ok: true })
+})
+
+// 注册邀请码：家长注册必须持有，一个码只能用一次。管理员在这里生成、
+// 查看使用情况，未使用的可作废（作废后不能再注册，已使用的不能作废）。
+interface InviteCodeRow {
+  id: string
+  code: string
+  note: string | null
+  created_at: string
+  used_by: string | null
+  used_at: string | null
+  revoked_at: string | null
+  used_by_nickname: string | null
+  used_by_email: string | null
+}
+
+function mapInviteCode(row: InviteCodeRow) {
+  return {
+    id: row.id,
+    code: row.code,
+    note: row.note,
+    createdAt: row.created_at,
+    status: row.used_by ? 'used' : row.revoked_at ? 'revoked' : 'unused',
+    usedByNickname: row.used_by_nickname,
+    usedByEmail: row.used_by_email,
+    usedAt: row.used_at,
+    revokedAt: row.revoked_at,
+  }
+}
+
+admin.get('/invite-codes', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT ic.id, ic.code, ic.note, ic.created_at, ic.used_by, ic.used_at, ic.revoked_at,
+       u.nickname AS used_by_nickname, u.email AS used_by_email
+     FROM invite_code ic
+     LEFT JOIN user u ON u.id = ic.used_by
+     ORDER BY ic.created_at DESC
+     LIMIT 200`,
+  ).all<InviteCodeRow>()
+  return c.json({ data: (results || []).map(mapInviteCode) })
+})
+
+admin.post('/invite-codes', async (c) => {
+  const adminUser = c.get('user')
+  const body = await parseBody(c, z.object({
+    count: z.number().int().min(1).max(50).default(1),
+    note: z.string().trim().max(100).optional(),
+  }))
+  const now = nowIso()
+  const created: Array<{ id: string; code: string }> = []
+  // 逐个插入，撞上已有码（概率极低）就换一个重试，不整批失败。
+  for (let i = 0; i < body.count; i++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const id = uuid('ic')
+      const code = generateInviteCode()
+      try {
+        await c.env.DB.prepare(
+          'INSERT INTO invite_code (id, code, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
+        ).bind(id, code, body.note || null, adminUser.id, now).run()
+        created.push({ id, code })
+        break
+      } catch (error) {
+        if (attempt === 4) throw error
+      }
+    }
+  }
+  return c.json({ data: created }, 201)
+})
+
+admin.post('/invite-codes/:id/revoke', async (c) => {
+  const row = await c.env.DB.prepare(
+    'SELECT id, used_by, revoked_at FROM invite_code WHERE id = ?',
+  ).bind(c.req.param('id')).first<{ id: string; used_by: string | null; revoked_at: string | null }>()
+  if (!row) return c.json({ error: '邀请码不存在' }, 404)
+  if (row.used_by) return c.json({ error: '该邀请码已被使用，不能作废' }, 409)
+  if (row.revoked_at) return c.json({ error: '该邀请码已作废' }, 409)
+  await c.env.DB.prepare(
+    'UPDATE invite_code SET revoked_at = ? WHERE id = ? AND used_by IS NULL AND revoked_at IS NULL',
+  ).bind(nowIso(), row.id).run()
   return c.json({ ok: true })
 })
 

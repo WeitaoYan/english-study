@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ArrowRight, BookOpen, Loader2 } from 'lucide-vue-next'
+import { MEMBERSHIP_PRICE_TEXT } from '@english-study/shared'
 
 definePageMeta({ layout: false })
 
@@ -63,7 +64,8 @@ async function submit() {
       <p class="eyebrow mt-9">家长注册</p>
       <h2 class="mt-2 font-display text-3xl tracking-tight text-ink">凭邀请码创建家长账号</h2>
       <p class="mt-2.5 text-sm leading-relaxed text-muted">
-        本站为邀请制，注册需要管理员发放的邀请码，一个码只能用一次。注册后进入家长端，
+        本站为邀请制，注册需要管理员发放的邀请码，一个码只能用一次。注册后先有 14 天免费试用，
+        试用后 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用。注册后进入家长端，
         在自己账号内创建孩子账号；孩子无需邮箱，家长登录后可切换到孩子视角，
         每个孩子各自完成自己的练习与复习。
       </p>

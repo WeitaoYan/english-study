@@ -9,7 +9,7 @@ import {
   Plus,
   Users,
 } from 'lucide-vue-next'
-import { formatDateTimeCN, type ChildSummary, type MembershipInfo } from '@english-study/shared'
+import { formatDateTimeCN, MEMBERSHIP_PRICE_TEXT, type ChildSummary, type MembershipInfo } from '@english-study/shared'
 
 const api = useApi()
 const toast = useToast()
@@ -109,7 +109,8 @@ onMounted(load)
       <div class="text-xs leading-relaxed">
         <p class="font-medium text-danger">会员已到期，孩子暂时不能开始新的练习</p>
         <p class="mt-0.5 text-muted">
-          学习报告和已学内容都还在，不会丢失。续费请联系管理员，开通后立即恢复练习。
+          学习报告和已学内容都还在，不会丢失。续费 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用；
+          联系管理员转账开通，开通后立即恢复练习。
         </p>
       </div>
     </section>
@@ -121,13 +122,14 @@ onMounted(load)
       <div class="text-xs leading-relaxed">
         <p class="font-medium text-ink">会员还剩 {{ membership.daysLeft }} 天</p>
         <p class="mt-0.5 text-muted">
-          到期时间 {{ formatDateTimeCN(membership.expiresAt) }}，到期后孩子将不能开始新的练习。续费请联系管理员，提前续费从原到期时间往后叠加，不吃亏。
+          到期时间 {{ formatDateTimeCN(membership.expiresAt) }}，到期后孩子将不能开始新的练习。
+          续费 {{ MEMBERSHIP_PRICE_TEXT }}，联系管理员转账开通；提前续费从原到期时间往后叠加，不吃亏。
         </p>
       </div>
     </section>
     <p v-else-if="membership && membership.daysLeft <= 3650" class="mb-6 flex items-center gap-1.5 text-[11px] text-muted">
       <Crown :size="12" />
-      会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）
+      会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）· 续费 {{ MEMBERSHIP_PRICE_TEXT }}
     </p>
 
     <LoadingBlock v-if="loading" :lines="5" label="正在读取孩子学习数据" />

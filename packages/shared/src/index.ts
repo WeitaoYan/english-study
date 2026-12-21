@@ -383,6 +383,17 @@ export interface MembershipInfo {
   daysLeft: number
 }
 
+// 会员定价（2026-12-21 定）：手动转账 + 管理员后台开通，无自动续费。
+// 价格只作展示与对账参考，改价改这里一处。
+export const MEMBERSHIP_PLANS = [
+  { key: 'monthly', label: '月付', days: 30, priceYuan: 9.9 },
+  { key: 'yearly', label: '年付', days: 365, priceYuan: 69 },
+] as const
+
+export const MEMBERSHIP_PRICE_TEXT = MEMBERSHIP_PLANS
+  .map((plan) => `${plan.label} ${plan.priceYuan} 元（${plan.days} 天）`)
+  .join(' / ')
+
 export interface ProgressUnit extends Unit {
   weakWords: number
   lastStudiedAt: string | null

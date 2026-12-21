@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Crown, History, Loader2, Plus } from 'lucide-vue-next'
-import { formatDateTimeCN } from '@english-study/shared'
+import { formatDateTimeCN, MEMBERSHIP_PLANS } from '@english-study/shared'
 
 interface FamilyMembership {
   familyId: string
@@ -190,15 +190,12 @@ onMounted(load)
           <p class="label">时长</p>
           <div class="flex flex-wrap gap-2">
             <button
+              v-for="plan in MEMBERSHIP_PLANS"
+              :key="plan.key"
               class="btn-ghost btn-sm"
-              :class="extendDays === 30 ? '!border-forest !bg-forest-soft !text-forest' : ''"
-              @click="extendDays = 30"
-            >月付 · 30 天</button>
-            <button
-              class="btn-ghost btn-sm"
-              :class="extendDays === 365 ? '!border-forest !bg-forest-soft !text-forest' : ''"
-              @click="extendDays = 365"
-            >年付 · 365 天</button>
+              :class="extendDays === plan.days ? '!border-forest !bg-forest-soft !text-forest' : ''"
+              @click="extendDays = plan.days"
+            >{{ plan.label }} · {{ plan.days }} 天 · {{ plan.priceYuan }} 元</button>
             <button
               class="btn-ghost btn-sm"
               :class="extendDays === 0 ? '!border-forest !bg-forest-soft !text-forest' : ''"
@@ -221,7 +218,7 @@ onMounted(load)
             class="input"
             type="text"
             maxlength="200"
-            placeholder="例如：微信转账 30 元"
+            placeholder="例如：微信转账 69 元（年付）"
           >
         </div>
         <p v-if="previewExpiry" class="rounded-xl bg-paper px-3.5 py-2.5 text-xs text-muted">

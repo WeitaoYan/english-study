@@ -1752,8 +1752,12 @@ interface InviteCodeRow {
   used_by: string | null
   used_at: string | null
   revoked_at: string | null
+  reward_granted_at: string | null
   used_by_nickname: string | null
   used_by_email: string | null
+  created_by_nickname: string | null
+  created_by_email: string | null
+  created_by_role: string | null
 }
 
 function mapInviteCode(row: InviteCodeRow) {
@@ -1767,15 +1771,22 @@ function mapInviteCode(row: InviteCodeRow) {
     usedByEmail: row.used_by_email,
     usedAt: row.used_at,
     revokedAt: row.revoked_at,
+    rewardGranted: Boolean(row.reward_granted_at),
+    createdByNickname: row.created_by_nickname,
+    createdByEmail: row.created_by_email,
+    createdByRole: row.created_by_role,
   }
 }
 
 admin.get('/invite-codes', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT ic.id, ic.code, ic.note, ic.created_at, ic.used_by, ic.used_at, ic.revoked_at,
-       u.nickname AS used_by_nickname, u.email AS used_by_email
+       ic.reward_granted_at,
+       u.nickname AS used_by_nickname, u.email AS used_by_email,
+       cu.nickname AS created_by_nickname, cu.email AS created_by_email, cu.role AS created_by_role
      FROM invite_code ic
      LEFT JOIN user u ON u.id = ic.used_by
+     LEFT JOIN user cu ON cu.id = ic.created_by
      ORDER BY ic.created_at DESC
      LIMIT 200`,
   ).all<InviteCodeRow>()

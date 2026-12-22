@@ -17,7 +17,7 @@ import { mapWord } from '../lib/mappers'
 import { availableTypes } from '../lib/questions'
 import { enrichSpecialPractices } from '../lib/special'
 import { extendExpiry, getParentMembership, membershipInfo } from '../lib/membership'
-import { formatCode, normalizeInviteCode } from '../lib/invite'
+import { formatCode, generateInviteCode, INVITE_REWARD_DAYS, INVITE_UNUSED_LIMIT, normalizeInviteCode } from '../lib/invite'
 import { cnDayUtcRange, dateKeyInCN, nowIso, safeJson, startOfCNWeek, uuid } from '../lib/utils'
 
 const parent = new Hono<AppEnv>()
@@ -267,6 +267,99 @@ parent.post('/membership/redeem', async (c) => {
   }
 
   return c.json({ days: row.days, ...membershipInfo(expiresAt) })
+})
+
+// 邀请好友：每位家长都能创建邀请码，朋友用码注册成功后，
+// 创建人家庭自动 +30 天会员（见 auth 注册里的邀请奖励）。
+// 同时最多持有 INVITE_UNUSED_LIMIT 个未使用码，用掉/作废后可再建。
+parent.get('/invite-codes', async (c) => {
+  const user = c.get('user')
+  const { results } = await c.env.DB.prepare(
+    `SELECT ic.id, ic.code, ic.note, ic.created_at, ic.used_at, ic.revoked_at,
+       ic.reward_granted_at, u.nickname AS used_by_nickname
+     FROM invite_code ic
+     LEFT JOIN user u ON u.id = ic.used_by
+     WHERE ic.created_by = ?
+     ORDER BY ic.created_at DESC
+     LIMIT 100`,
+  ).bind(user.id).all<{
+    id: string
+    code: string
+    note: string | null
+    created_at: string
+    used_at: string | null
+    revoked_at: string | null
+    reward_granted_at: string | null
+    used_by_nickname: string | null
+  }>()
+  const codes = (results || []).map((row) => ({
+    id: row.id,
+    code: row.code,
+    note: row.note,
+    createdAt: row.created_at,
+    status: row.used_at ? 'used' : row.revoked_at ? 'revoked' : 'unused',
+    usedByNickname: row.used_by_nickname,
+    usedAt: row.used_at,
+    rewardGranted: Boolean(row.reward_granted_at),
+  }))
+  const invitedCount = codes.filter((code) => code.status === 'used').length
+  return c.json({
+    data: codes,
+    rewardDays: INVITE_REWARD_DAYS,
+    unusedLimit: INVITE_UNUSED_LIMIT,
+    unusedCount: codes.filter((code) => code.status === 'unused').length,
+    invitedCount,
+    totalRewardDays: codes.filter((code) => code.rewardGranted).length * INVITE_REWARD_DAYS,
+  })
+})
+
+parent.post('/invite-codes', async (c) => {
+  const user = c.get('user')
+  const body = await parseBody(c, z.object({
+    note: z.string().trim().max(50).optional(),
+  }))
+  const unused = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS total FROM invite_code
+     WHERE created_by = ? AND used_by IS NULL AND revoked_at IS NULL`,
+  ).bind(user.id).first<{ total: number }>()
+  if ((unused?.total || 0) >= INVITE_UNUSED_LIMIT) {
+    return c.json({
+      error: `你已有 ${INVITE_UNUSED_LIMIT} 个未使用的邀请码，先把它们发出去，用掉或作废后可再创建`,
+    }, 409)
+  }
+  // 逐个插入，撞上已有码（概率极低）就换一个重试。
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const id = uuid('ic')
+    const code = generateInviteCode()
+    try {
+      await c.env.DB.prepare(
+        'INSERT INTO invite_code (id, code, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).bind(id, code, body.note || null, user.id, nowIso()).run()
+      return c.json({ id, code }, 201)
+    } catch (error) {
+      if (attempt === 4) throw error
+    }
+  }
+  return c.json({ error: '创建失败，请稍后再试' }, 500)
+})
+
+parent.post('/invite-codes/:id/revoke', async (c) => {
+  const user = c.get('user')
+  const row = await c.env.DB.prepare(
+    'SELECT id, created_by, used_by, revoked_at FROM invite_code WHERE id = ?',
+  ).bind(c.req.param('id')).first<{
+    id: string
+    created_by: string
+    used_by: string | null
+    revoked_at: string | null
+  }>()
+  if (!row || row.created_by !== user.id) return c.json({ error: '邀请码不存在' }, 404)
+  if (row.used_by) return c.json({ error: '该邀请码已被使用，不能作废' }, 409)
+  if (row.revoked_at) return c.json({ error: '该邀请码已作废' }, 409)
+  await c.env.DB.prepare(
+    'UPDATE invite_code SET revoked_at = ? WHERE id = ? AND used_by IS NULL AND revoked_at IS NULL',
+  ).bind(nowIso(), row.id).run()
+  return c.json({ ok: true })
 })
 
 parent.get('/children', async (c) => {

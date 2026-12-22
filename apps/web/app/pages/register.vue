@@ -64,7 +64,9 @@ async function submit() {
       <p class="eyebrow mt-9">家长注册</p>
       <h2 class="mt-2 font-display text-3xl tracking-tight text-ink">凭邀请码创建家长账号</h2>
       <p class="mt-2.5 text-sm leading-relaxed text-muted">
-        本站为邀请制，注册需要管理员发放的邀请码，一个码只能用一次。注册后先有 14 天免费试用，
+        本站为邀请制，注册需要邀请码，一个码只能用一次。没有邀请码的话，可以找已经注册的家长要一个——
+        每位已注册家长都能在家长端「邀请好友」里创建邀请码，你注册成功后，对方还能得一个月会员奖励。
+        注册后先有 14 天免费试用，
         试用后 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用；续费可用兑换码在家长端自助兑换。
         注册后进入家长端，
         在自己账号内创建孩子账号；孩子无需邮箱，家长登录后可切换到孩子视角，

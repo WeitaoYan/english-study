@@ -12,6 +12,10 @@ interface InviteCode {
   usedByEmail: string | null
   usedAt: string | null
   revokedAt: string | null
+  rewardGranted: boolean
+  createdByNickname: string | null
+  createdByEmail: string | null
+  createdByRole: string | null
 }
 
 const api = useApi()
@@ -106,7 +110,7 @@ onMounted(load)
     <PageHeader
       eyebrow="管理端 · 邀请码"
       title="注册邀请码"
-      description="家长注册必须持有邀请码，一个码只能用一次。生成后把邀请码或注册链接发给对方，对方打开链接会自动填好邀请码。"
+      description="家长注册必须持有邀请码，一个码只能用一次。已注册家长也能在家长端自助创建邀请码，朋友注册成功后创建人得一个月会员奖励；这里能看到每个码是谁创建的、奖励发没发。"
     />
 
     <section class="card p-5 sm:p-6">
@@ -186,10 +190,11 @@ onMounted(load)
           >{{ item.status === 'unused' ? '未使用' : item.status === 'used' ? '已使用' : '已作废' }}</span>
           <span v-if="item.note" class="text-xs text-muted">{{ item.note }}</span>
           <span class="text-[11px] text-muted">
-            {{ formatDateTimeCN(item.createdAt) }} 生成
+            {{ item.createdByRole === 'admin' ? '管理员生成' : `${item.createdByNickname || '家长'}${item.createdByEmail ? `（${item.createdByEmail}）` : ''} 创建` }}
+            · {{ formatDateTimeCN(item.createdAt) }}
             <template v-if="item.status === 'used'">
               · {{ item.usedByNickname || '家长' }}<template v-if="item.usedByEmail">（{{ item.usedByEmail }}）</template>
-              {{ formatDateTimeCN(item.usedAt) }} 注册
+              {{ formatDateTimeCN(item.usedAt) }} 注册<template v-if="item.rewardGranted"> · 奖励已发</template>
             </template>
             <template v-else-if="item.status === 'revoked'">
               · {{ formatDateTimeCN(item.revokedAt) }} 作废

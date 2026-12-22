@@ -139,6 +139,7 @@ onMounted(load)
         <p class="mt-0.5 text-muted">
           学习报告和已学内容都还在，不会丢失。续费 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用；
           有兑换码可在这里自助兑换、立即恢复练习，也可以联系管理员转账开通。
+          <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册</NuxtLink>成功还能得一个月会员。
         </p>
       </div>
       <button class="btn-primary btn-sm shrink-0" @click="redeemOpen = true">
@@ -157,6 +158,7 @@ onMounted(load)
           到期时间 {{ formatDateTimeCN(membership.expiresAt) }}，到期后孩子将不能开始新的练习。
           续费 {{ MEMBERSHIP_PRICE_TEXT }}，有兑换码可在这里自助兑换，也可以联系管理员转账开通；
           提前续费从原到期时间往后叠加，不吃亏。
+          <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册</NuxtLink>成功还能得一个月会员。
         </p>
       </div>
       <button class="btn-primary btn-sm shrink-0" @click="redeemOpen = true">
@@ -166,7 +168,8 @@ onMounted(load)
     </section>
     <p v-else-if="membership && membership.daysLeft <= 3650" class="mb-6 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted">
       <Crown :size="12" />
-      会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）· 续费 {{ MEMBERSHIP_PRICE_TEXT }}
+      会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）· 续费 {{ MEMBERSHIP_PRICE_TEXT }} ·
+      <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册得一个月会员</NuxtLink>
       <button class="btn-ghost btn-sm ml-1" @click="redeemOpen = true">
         <TicketPercent :size="13" />
         兑换码续费

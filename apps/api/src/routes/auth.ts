@@ -11,8 +11,8 @@ import {
   setAuthCookie,
   verifyPassword,
 } from '../lib/auth'
-import { normalizeInviteCode } from '../lib/invite'
-import { TRIAL_DAYS, trialExpiry } from '../lib/membership'
+import { INVITE_REWARD_DAYS, normalizeInviteCode } from '../lib/invite'
+import { extendExpiry, TRIAL_DAYS, trialExpiry } from '../lib/membership'
 import { uuid, nowIso } from '../lib/utils'
 
 const auth = new Hono<AppEnv>()
@@ -62,7 +62,9 @@ auth.post('/login', async (c) => {
   return c.json({ user: publicUser(user), token })
 })
 
-// 家长用邮箱注册：只注册家长角色，且必须持有管理员发放的邀请码（一个码用一次）。
+// 家长用邮箱注册：只注册家长角色，且必须持有邀请码（一个码用一次）。
+// 邀请码可来自管理员，也可来自已注册家长（家长端「邀请好友」自助创建）；
+// 用家长的码注册成功后，创建人家庭自动 +30 天会员（邀请奖励）。
 // 孩子账号不走注册，由家长在自己账号内创建，不需要邀请码。
 const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('请输入正确的邮箱'),
@@ -75,11 +77,11 @@ auth.post('/register', async (c) => {
   const body = await parseBody(c, registerSchema)
   const code = normalizeInviteCode(body.inviteCode)
   const invite = await c.env.DB.prepare(
-    'SELECT id, used_by, revoked_at FROM invite_code WHERE code = ?',
-  ).bind(code).first<{ id: string; used_by: string | null; revoked_at: string | null }>()
+    'SELECT id, created_by, used_by, revoked_at FROM invite_code WHERE code = ?',
+  ).bind(code).first<{ id: string; created_by: string; used_by: string | null; revoked_at: string | null }>()
   if (!invite) return c.json({ error: '邀请码不正确，请核对后重试' }, 403)
-  if (invite.used_by) return c.json({ error: '该邀请码已被使用，请向管理员索取新的邀请码' }, 403)
-  if (invite.revoked_at) return c.json({ error: '该邀请码已作废，请向管理员索取新的邀请码' }, 403)
+  if (invite.used_by) return c.json({ error: '该邀请码已被使用，请向邀请你的朋友或管理员索取新的邀请码' }, 403)
+  if (invite.revoked_at) return c.json({ error: '该邀请码已作废，请向邀请你的朋友或管理员索取新的邀请码' }, 403)
   const existing = await c.env.DB.prepare(
     'SELECT id FROM user WHERE lower(email) = lower(?)',
   ).bind(body.email).first<{ id: string }>()
@@ -92,7 +94,7 @@ auth.post('/register', async (c) => {
     'UPDATE invite_code SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL AND revoked_at IS NULL',
   ).bind(id, nowIso(), invite.id).run()
   if (!claimed.meta.changes) {
-    return c.json({ error: '该邀请码已被使用，请向管理员索取新的邀请码' }, 403)
+    return c.json({ error: '该邀请码已被使用，请向邀请你的朋友或管理员索取新的邀请码' }, 403)
   }
   // 新家庭给试用期，试用流水一并记下，管理员后台能看到每个家庭的开通记录。
   const expiresAt = trialExpiry()
@@ -108,6 +110,36 @@ auth.post('/register', async (c) => {
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).bind(uuid('mg'), familyId, TRIAL_DAYS, '注册试用', 'system', nowIso(), expiresAt),
   ])
+  // 邀请奖励：码是已注册家长创建的，创建人家庭 +30 天会员并记流水。
+  // 管理员的码（created_by 是管理员、无家庭）不发；奖励失败不影响注册本身。
+  if (invite.created_by && invite.created_by !== id) {
+    try {
+      const creatorFamily = await c.env.DB.prepare(
+        `SELECT f.id, f.membership_expires_at FROM family f
+         JOIN user u ON u.id = f.parent_user_id
+         WHERE f.parent_user_id = ? AND u.role = 'parent'
+         ORDER BY f.created_at LIMIT 1`,
+      ).bind(invite.created_by).first<{ id: string; membership_expires_at: string | null }>()
+      if (creatorFamily) {
+        const rewardExpiresAt = extendExpiry(creatorFamily.membership_expires_at, INVITE_REWARD_DAYS)
+        const now = nowIso()
+        await c.env.DB.batch([
+          c.env.DB.prepare(
+            'UPDATE family SET membership_expires_at = ? WHERE id = ?',
+          ).bind(rewardExpiresAt, creatorFamily.id),
+          c.env.DB.prepare(
+            `INSERT INTO membership_grant (id, family_id, days, note, granted_by, created_at, expires_at_after)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).bind(uuid('mg'), creatorFamily.id, INVITE_REWARD_DAYS, '邀请好友奖励', 'system', now, rewardExpiresAt),
+          c.env.DB.prepare(
+            'UPDATE invite_code SET reward_granted_at = ? WHERE id = ? AND reward_granted_at IS NULL',
+          ).bind(now, invite.id),
+        ])
+      }
+    } catch {
+      // 注册已成功，奖励没发上不回滚；管理员可在会员管理里手动补。
+    }
+  }
   const user = await c.env.DB.prepare('SELECT * FROM user WHERE id = ?').bind(id).first<UserRow>()
   if (!user) return c.json({ error: '注册失败，请稍后再试' }, 500)
   const token = await issueToken(c.env, user)

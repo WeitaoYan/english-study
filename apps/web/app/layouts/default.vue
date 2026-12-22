@@ -72,6 +72,7 @@ const parentNav: NavItem[] = [
   { label: '孩子与报告', to: '/parent', icon: Users, exact: true },
   { label: '激励设置', to: '/parent/incentives', icon: Settings },
   { label: '奖励账本', to: '/parent/ledger', icon: BookMarked },
+  { label: '邀请好友', to: '/parent/invite', icon: Ticket },
 ]
 
 const adminNav: NavItem[] = [

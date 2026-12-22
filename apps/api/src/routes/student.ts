@@ -30,7 +30,7 @@ import {
   type JoinedWordRow,
 } from '../lib/queries'
 import { checkIncentives } from '../lib/incentives'
-import { dateKeyInCN, nowIso, safeJson, uuid } from '../lib/utils'
+import { cnDayUtcRange, dateKeyInCN, nowIso, safeJson, uuid } from '../lib/utils'
 
 const student = new Hono<AppEnv>()
 student.use('*', requireAuth, requireRole('student'))
@@ -74,78 +74,104 @@ async function getPracticeLimit(env: AppEnv['Bindings'], studentId: string): Pro
 }
 
 // 孩子今天已答的复习题数（每道题一条 practice_record，按中国日期算）。
+// 用 answered_at 的 UTC 范围 + CROSS JOIN 固定从记录表按时间索引驱动，
+// 否则 date() 包住列、优化器改从 practice_session 驱动，扫孩子全部历史记录。
 async function countReviewedToday(env: AppEnv['Bindings'], studentId: string, today: string): Promise<number> {
+  const [dayStartUtc, dayEndUtc] = cnDayUtcRange(today)
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS total FROM practice_record pr
-     JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND ps.mode = 'review' AND date(pr.answered_at, '+8 hours') = ?`,
-  ).bind(studentId, today).first<{ total: number }>()
+     CROSS JOIN practice_session ps ON ps.id = pr.session_id
+     WHERE ps.user_id = ? AND ps.mode = 'review'
+       AND pr.answered_at >= ? AND pr.answered_at < ?`,
+  ).bind(studentId, dayStartUtc, dayEndUtc).first<{ total: number }>()
   return row?.total || 0
 }
 
 interface ManualQuestionRow {
   id: string
+  word_id: string
   type: string
   stem: string
   options: string
   correct_answer: string
   explanation: string | null
+  created_at: string
 }
 
-/** 优先取与自动题题型一致的已发布人工题，实现自动题与手动题混合出题。 */
-async function findManualQuestion(
+/**
+ * 一次查齐本局所有词的已发布人工题，按 (word_id, type) 留最新一道。
+ * 原来每道题单独查一次（一局 30 次往返），语义不变：同词同题型取最新。
+ */
+async function loadManualQuestions(
   env: AppEnv['Bindings'],
-  wordId: string,
-  preferredType: QuestionType,
-): Promise<ManualQuestion | null> {
-  const row = await env.DB.prepare(
-    `SELECT id, type, stem, options, correct_answer, explanation
+  wordIds: string[],
+): Promise<Map<string, ManualQuestion>> {
+  const map = new Map<string, ManualQuestion>()
+  const uniqueIds = [...new Set(wordIds)]
+  if (!uniqueIds.length) return map
+  const placeholders = uniqueIds.map(() => '?').join(',')
+  const { results } = await env.DB.prepare(
+    `SELECT id, word_id, type, stem, options, correct_answer, explanation, created_at
      FROM question
-     WHERE word_id = ? AND status = 'published' AND type = ?
-     ORDER BY created_at DESC LIMIT 1`,
-  ).bind(wordId, preferredType).first<ManualQuestionRow>()
-  if (!row || !isQuestionType(row.type)) return null
-  return {
-    id: row.id,
-    type: row.type,
-    stem: row.stem,
-    options: safeJson<string[]>(row.options, []).map(String),
-    correctAnswer: row.correct_answer,
-    explanation: row.explanation,
+     WHERE word_id IN (${placeholders}) AND status = 'published'
+     ORDER BY created_at DESC`,
+  ).bind(...uniqueIds).all<ManualQuestionRow>()
+  for (const row of results || []) {
+    if (!isQuestionType(row.type)) continue
+    const key = `${row.word_id}:${row.type}`
+    if (map.has(key)) continue
+    map.set(key, {
+      id: row.id,
+      type: row.type,
+      stem: row.stem,
+      options: safeJson<string[]>(row.options, []).map(String),
+      correctAnswer: row.correct_answer,
+      explanation: row.explanation,
+    })
   }
+  return map
 }
 
 student.get('/dashboard', async (c) => {
   const user = c.get('user')
   const today = dateKeyInCN()
+  const [dayStartUtc, dayEndUtc] = cnDayUtcRange(today)
 
+  // 今日统计走 answered_at 范围 + CROSS JOIN（同 countReviewedToday 的理由），
+  // 只读今天的记录，不扫全部历史。
   const todayStats = await c.env.DB.prepare(
     `SELECT COUNT(*) AS answered,
        COALESCE(SUM(pr.is_correct), 0) AS correct,
        COUNT(DISTINCT pr.word_id) AS words,
        COALESCE(SUM(pr.duration), 0) AS duration_ms
      FROM practice_record pr
-     JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND date(pr.answered_at, '+8 hours') = ?`,
-  ).bind(user.id, today).first<{ answered: number; correct: number; words: number; duration_ms: number }>()
+     CROSS JOIN practice_session ps ON ps.id = pr.session_id
+     WHERE ps.user_id = ? AND pr.answered_at >= ? AND pr.answered_at < ?`,
+  ).bind(user.id, dayStartUtc, dayEndUtc).first<{ answered: number; correct: number; words: number; duration_ms: number }>()
 
+  // 今日新词 = 今天答过的词里、今天之前从没答过的。不再全历史 GROUP BY：
+  // 先取今天的词（几十个），再逐个用 (word_id, answered_at) 索引查有没有更早记录。
   const newWords = await c.env.DB.prepare(
     `SELECT COUNT(*) AS total FROM (
-       SELECT pr.word_id, MIN(pr.answered_at) AS first_at
+       SELECT DISTINCT pr.word_id
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ?
-       GROUP BY pr.word_id
-       HAVING date(first_at, '+8 hours') = ?
+       CROSS JOIN practice_session ps ON ps.id = pr.session_id
+       WHERE ps.user_id = ? AND pr.answered_at >= ? AND pr.answered_at < ?
+     ) recent
+     WHERE NOT EXISTS (
+       SELECT 1 FROM practice_record pr2
+       CROSS JOIN practice_session ps2 ON ps2.id = pr2.session_id
+       WHERE ps2.user_id = ? AND pr2.word_id = recent.word_id AND pr2.answered_at < ?
      )`,
-  ).bind(user.id, today).first<{ total: number }>()
+  ).bind(user.id, dayStartUtc, dayEndUtc, user.id, dayStartUtc).first<{ total: number }>()
 
   const reviewedWords = await c.env.DB.prepare(
     `SELECT COUNT(DISTINCT pr.word_id) AS total
      FROM practice_record pr
-     JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND ps.mode = 'review' AND date(pr.answered_at, '+8 hours') = ?`,
-  ).bind(user.id, today).first<{ total: number }>()
+     CROSS JOIN practice_session ps ON ps.id = pr.session_id
+     WHERE ps.user_id = ? AND ps.mode = 'review'
+       AND pr.answered_at >= ? AND pr.answered_at < ?`,
+  ).bind(user.id, dayStartUtc, dayEndUtc).first<{ total: number }>()
 
   // 已掌握数按核心三项版算（词强度 >= 3 且能出的释义/补全/句填都 >= 2）：
   // “能出”依赖词字段，SQL 里算不准，规模小（约 177 词）在 JS 里算。
@@ -282,8 +308,9 @@ student.get('/textbooks/:id', async (c) => {
   if (!textbook) return c.json({ error: '课本不存在' }, 404)
   // 未被家长指定的课本直接 404，孩子按 id 猜也打不开。
   if (!(await isTextbookAssigned(c.env, user.id, textbook.id))) return c.json({ error: '课本不存在' }, 404)
-  const units = await getUnitProgress(c.env, user.id, textbook.id)
-  const all = await getTextbookProgress(c.env, user.id)
+  const masteredIds = await getCore3MasteredWordIds(c.env, user.id)
+  const units = await getUnitProgress(c.env, user.id, textbook.id, masteredIds)
+  const all = await getTextbookProgress(c.env, user.id, masteredIds)
   const summary = all.find((item) => item.id === textbook.id)
   return c.json({
     textbook: summary || {
@@ -662,6 +689,8 @@ student.post('/practice/sessions', async (c) => {
   const context = specialPoolRows || mode === 'unit'
     ? new Map<string, JoinedWordRow[]>()
     : await getWordsForUnits(c.env, user.id, unitIds)
+  // 人工题一次查齐本局所有词（按词+题型取最新），不再逐题查。
+  const manualQuestions = await loadManualQuestions(c.env, selected.map((row) => row.id))
   const questions: QuestionPayload[] = []
   for (const row of selected) {
     const pool = specialPoolRows
@@ -678,7 +707,7 @@ student.post('/practice/sessions', async (c) => {
     // 人工题优先：按目标题型先找人工题，有就直接用——即使自动题已回落到别的题型，
     // 人工题也照样顶上去（管理员建这道题就是希望它出现）。判题仍以人工题自己的
     // correct_answer 为准（提交时按 questionId 取）。
-    const manual = await findManualQuestion(c.env, row.id, intended)
+    const manual = manualQuestions.get(`${row.id}:${intended}`)
     if (manual) {
       const merged = applyManualQuestion(question, word, manual)
       if (merged) {
@@ -693,7 +722,7 @@ student.post('/practice/sessions', async (c) => {
     // 自动题回落后类型可能与目标不同，再按最终类型补查一次人工题（兼容旧行为：
     // 比如目标是句子填空、回落成补全字母后，有人工补全字母题也可以用）。
     if (question.type !== intended) {
-      const fallbackManual = await findManualQuestion(c.env, row.id, question.type)
+      const fallbackManual = manualQuestions.get(`${row.id}:${question.type}`)
       if (fallbackManual) {
         const merged = applyManualQuestion(question, word, fallbackManual)
         if (merged) question = merged
@@ -1041,16 +1070,15 @@ student.post('/practice/sessions/:id/finish', async (c) => {
 
 student.get('/progress', async (c) => {
   const user = c.get('user')
-  let textbookId = c.req.query('textbookId')
-  if (!textbookId) {
-    const rows = await getTextbookProgress(c.env, user.id)
-    textbookId = rows[0]?.id
-  }
+  // 课本进度只算一次：原来无 textbookId 时算两遍、getCore3 也重复跑。
+  const masteredIds = await getCore3MasteredWordIds(c.env, user.id)
+  const allTextbooks = await getTextbookProgress(c.env, user.id, masteredIds)
+  const textbookId = c.req.query('textbookId') || allTextbooks[0]?.id
   if (!textbookId) return c.json({ error: '暂无可用课本' }, 404)
-  const textbook = (await getTextbookProgress(c.env, user.id)).find((row) => row.id === textbookId)
+  const textbook = allTextbooks.find((row) => row.id === textbookId)
   if (!textbook) return c.json({ error: '课本不存在' }, 404)
 
-  const units = (await getUnitProgress(c.env, user.id, textbookId)).map((row) => ({
+  const units = (await getUnitProgress(c.env, user.id, textbookId, masteredIds)).map((row) => ({
     ...toUnit(row),
     weakWords: row.weak_words,
     lastStudiedAt: row.last_studied_at,

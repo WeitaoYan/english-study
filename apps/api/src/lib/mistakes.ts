@@ -23,10 +23,12 @@ export async function getTopErrorWords(
   days = 7,
 ): Promise<MistakeWordRow[]> {
   const since = new Date(Date.now() - days * 86400000).toISOString()
+  // CROSS JOIN 固定从 practice_record 按 answered_at 范围驱动，
+  // 否则优化器从 practice_session 驱动、扫孩子全部历史记录。
   const { results } = await env.DB.prepare(
     `SELECT pr.word_id AS word_id, pr.question_type, w.spelling, w.chinese_def, COUNT(*) AS wrong
      FROM practice_record pr
-     JOIN practice_session ps ON ps.id = pr.session_id
+     CROSS JOIN practice_session ps ON ps.id = pr.session_id
      JOIN word w ON w.id = pr.word_id
      WHERE ps.user_id = ? AND pr.is_correct = 0 AND pr.answered_at >= ?
      GROUP BY pr.question_type, pr.word_id

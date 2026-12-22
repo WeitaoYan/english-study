@@ -22,7 +22,9 @@ export function mapWord(row: WordRow): Word {
     imageId: row.image_id,
     imageUrl: row.image_url || null,
     imageAttribution: row.image_attribution || null,
-    imageStatus: (row.image_status as Word['imageStatus']) || null,
+    // WORD_COLUMNS 只取 approved 图片的 image_url，有图即 approved，
+    // 不再单独查 image_status；管理端自己的查询带真实状态时以它为准。
+    imageStatus: (row.image_status as Word['imageStatus']) || (row.image_url ? 'approved' : null),
     enabled: bool(row.enabled),
     examples: safeJson<ExampleSentence[]>(row.examples, []),
     collocations: safeJson<Collocation[]>(row.collocations, []),

@@ -1,6 +1,6 @@
 import type { IncentiveTrigger } from '@english-study/shared'
 import type { Env } from '../types'
-import { dateKeyInCN, nowIso, safeJson, startOfCNWeek, uuid, weekKeyInCN } from './utils'
+import { cnDayUtcRange, dateKeyInCN, nowIso, safeJson, startOfCNWeek, uuid, weekKeyInCN } from './utils'
 
 interface RuleRow {
   id: string
@@ -46,14 +46,18 @@ async function evaluateRule(
 
   if (rule.trigger_type === 'streak_days') {
     const targetDays = Number(params.days ?? 7)
+    // 只查最近足够判定的天数（连续天数最多数到 targetDays 就够），
+    // 用 answered_at 范围 + CROSS JOIN 从记录表时间索引驱动，不扫全部历史。
+    const lookbackDays = Math.max(121, targetDays + 2)
+    const since = new Date(Date.now() - lookbackDays * 86400000).toISOString()
     const { results } = await env.DB.prepare(
       `SELECT DISTINCT date(pr.answered_at, '+8 hours') AS day
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ?
+       CROSS JOIN practice_session ps ON ps.id = pr.session_id
+       WHERE ps.user_id = ? AND pr.answered_at >= ?
        ORDER BY day DESC
-       LIMIT 120`,
-    ).bind(studentId).all<{ day: string }>()
+       LIMIT ?`,
+    ).bind(studentId, since, lookbackDays).all<{ day: string }>()
     const days = new Set((results || []).map((row) => row.day))
     let streak = 0
     const cursor = new Date(`${today}T00:00:00Z`)
@@ -78,12 +82,13 @@ async function evaluateRule(
   if (rule.trigger_type === 'daily_accuracy') {
     const minAnswers = Number(params.minAnswers ?? 10)
     const target = Number(params.accuracy ?? 80)
+    const [dayStartUtc, dayEndUtc] = cnDayUtcRange(today)
     const row = await env.DB.prepare(
       `SELECT COUNT(*) AS total, COALESCE(SUM(pr.is_correct), 0) AS correct
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND date(pr.answered_at, '+8 hours') = ?`,
-    ).bind(studentId, today).first<{ total: number; correct: number }>()
+       CROSS JOIN practice_session ps ON ps.id = pr.session_id
+       WHERE ps.user_id = ? AND pr.answered_at >= ? AND pr.answered_at < ?`,
+    ).bind(studentId, dayStartUtc, dayEndUtc).first<{ total: number; correct: number }>()
     const accuracy = row && row.total ? (row.correct / row.total) * 100 : 0
     return {
       met: Boolean(row && row.total >= minAnswers && accuracy >= target),
@@ -99,7 +104,7 @@ async function evaluateRule(
       `SELECT COUNT(*) AS total,
               COUNT(DISTINCT CASE WHEN pr.is_correct = 0 THEN pr.word_id END) AS wrong_words
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
+       CROSS JOIN practice_session ps ON ps.id = pr.session_id
        WHERE ps.user_id = ? AND pr.answered_at >= ?`,
     ).bind(studentId, weekStart).first<{ total: number; wrong_words: number }>()
     return {
@@ -110,13 +115,14 @@ async function evaluateRule(
 
   if (rule.trigger_type === 'review_count') {
     const target = Number(params.count ?? 20)
+    const [dayStartUtc, dayEndUtc] = cnDayUtcRange(today)
     const row = await env.DB.prepare(
       `SELECT COUNT(*) AS total
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
+       CROSS JOIN practice_session ps ON ps.id = pr.session_id
        WHERE ps.user_id = ? AND ps.mode = 'review'
-         AND date(pr.answered_at, '+8 hours') = ?`,
-    ).bind(studentId, today).first<{ total: number }>()
+         AND pr.answered_at >= ? AND pr.answered_at < ?`,
+    ).bind(studentId, dayStartUtc, dayEndUtc).first<{ total: number }>()
     return {
       met: Boolean(row && row.total >= target),
       periodKey: `day:${today}`,

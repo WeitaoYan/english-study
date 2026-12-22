@@ -112,16 +112,21 @@ async function periodStats(
 }
 
 async function newWordsSince(env: AppEnv['Bindings'], studentId: string, since: string) {
+  // 窗口内答过的词里、窗口前从没答过的。不再全历史 GROUP BY：
+  // 先取窗口内的词，再逐个用 (word_id, answered_at) 索引查更早记录。
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS total FROM (
-       SELECT pr.word_id, MIN(pr.answered_at) AS first_at
+       SELECT DISTINCT pr.word_id
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ?
-       GROUP BY pr.word_id
-       HAVING first_at >= ?
+       CROSS JOIN practice_session ps ON ps.id = pr.session_id
+       WHERE ps.user_id = ? AND pr.answered_at >= ?
+     ) recent
+     WHERE NOT EXISTS (
+       SELECT 1 FROM practice_record pr2
+       CROSS JOIN practice_session ps2 ON ps2.id = pr2.session_id
+       WHERE ps2.user_id = ? AND pr2.word_id = recent.word_id AND pr2.answered_at < ?
      )`,
-  ).bind(studentId, since).first<{ total: number }>()
+  ).bind(studentId, since, studentId, since).first<{ total: number }>()
   return row?.total || 0
 }
 
@@ -761,7 +766,7 @@ parent.get('/children/:id/report', async (c) => {
   const { results: typeRows } = await c.env.DB.prepare(
     `SELECT pr.question_type, COUNT(*) AS answered, COALESCE(SUM(pr.is_correct), 0) AS correct
      FROM practice_record pr
-     JOIN practice_session ps ON ps.id = pr.session_id
+     CROSS JOIN practice_session ps ON ps.id = pr.session_id
      WHERE ps.user_id = ? AND pr.answered_at >= ?
      GROUP BY pr.question_type`,
   ).bind(child.student_user_id, since).all<{
@@ -772,7 +777,7 @@ parent.get('/children/:id/report', async (c) => {
   const { results: typeErrorRows } = await c.env.DB.prepare(
     `SELECT pr.question_type, w.spelling, w.chinese_def, COUNT(*) AS wrong
      FROM practice_record pr
-     JOIN practice_session ps ON ps.id = pr.session_id
+     CROSS JOIN practice_session ps ON ps.id = pr.session_id
      JOIN word w ON w.id = pr.word_id
      WHERE ps.user_id = ? AND pr.is_correct = 0 AND pr.answered_at >= ?
      GROUP BY pr.question_type, pr.word_id

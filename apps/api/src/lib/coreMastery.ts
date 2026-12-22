@@ -109,8 +109,10 @@ export async function getCore3MasteredWordIds(
   )
     .bind(userId, WORD_MASTER_STRENGTH)
     .all<WordMasteryCoreRow>()
+  // 只取核心三项的分题型行：听力/看图/听词选音不参与掌握判定，不读。
   const { results: typeRows } = await env.DB.prepare(
-    `SELECT word_id, question_type, strength FROM word_type_mastery WHERE user_id = ?`,
+    `SELECT word_id, question_type, strength FROM word_type_mastery
+     WHERE user_id = ? AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
   )
     .bind(userId)
     .all<TypeMasteryRow>()
@@ -150,8 +152,10 @@ export async function getUnpassedCoreTypeMap(
   )
     .bind(userId)
     .all<WordMasteryCoreRow>()
+  // 只取核心三项的分题型行：听力/看图/听词选音不参与掌握判定，不读。
   const { results: typeRows } = await env.DB.prepare(
-    `SELECT word_id, question_type, strength FROM word_type_mastery WHERE user_id = ?`,
+    `SELECT word_id, question_type, strength FROM word_type_mastery
+     WHERE user_id = ? AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
   )
     .bind(userId)
     .all<TypeMasteryRow>()

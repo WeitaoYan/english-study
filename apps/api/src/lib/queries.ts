@@ -31,9 +31,6 @@ export const WORD_COLUMNS = `
   (SELECT wi.attribution FROM word_image wi
     WHERE wi.word_id = w.id AND wi.status = 'approved'
     ORDER BY wi.created_at DESC LIMIT 1) AS image_attribution,
-  CASE WHEN EXISTS (
-    SELECT 1 FROM word_image wi2 WHERE wi2.word_id = w.id AND wi2.status = 'approved'
-  ) THEN 'approved' ELSE NULL END AS image_status,
   (SELECT wa.audio_url FROM word_audio wa
     WHERE wa.word_id = w.id AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1) AS audio_url
 `
@@ -310,18 +307,22 @@ export async function getTextbookProgress(
        t.name`,
   ).bind(userId).all<TextbookRow & { unit_count: number }>()
 
+  // 只统计家长指定的课本：不加 child_textbook 过滤会全表扫 unit_word
+  // （全部 22 本课本的词），仪表盘每次打开都付这个钱。
   const { results: progress } = await env.DB.prepare(
     `SELECT u.textbook_id,
        COUNT(DISTINCT uw.word_id) AS word_count,
        COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words,
        COUNT(DISTINCT CASE WHEN wm.is_weak = 1 OR (wm.next_review_time IS NOT NULL AND wm.next_review_time <= ?)
          THEN uw.word_id END) AS due_count
-     FROM unit u
+     FROM child_textbook ct
+     JOIN unit u ON u.textbook_id = ct.textbook_id
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
+     WHERE ct.student_user_id = ?
      GROUP BY u.textbook_id`,
-  ).bind(now, userId).all<{
+  ).bind(now, userId, userId).all<{
     textbook_id: string
     word_count: number
     learned_words: number
@@ -333,12 +334,14 @@ export async function getTextbookProgress(
   const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId))
   const { results: learnedByTextbook } = await env.DB.prepare(
     `SELECT u.textbook_id, uw.word_id
-     FROM unit u
+     FROM child_textbook ct
+     JOIN unit u ON u.textbook_id = ct.textbook_id
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
+     WHERE ct.student_user_id = ?
      GROUP BY u.textbook_id, uw.word_id`,
-  ).bind(userId).all<{ textbook_id: string; word_id: string }>()
+  ).bind(userId, userId).all<{ textbook_id: string; word_id: string }>()
   const masteredByTextbook = new Map<string, number>()
   for (const row of learnedByTextbook || []) {
     if (!mastered.has(row.word_id)) continue

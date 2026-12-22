@@ -14,6 +14,8 @@ export interface MembershipInfo {
   active: boolean
   // 剩余天数（向上取整）；已到期为 0，未开通为 0。
   daysLeft: number
+  // 是否仍在注册试用期（只有试用流水、还没正式开通/续费过）。
+  trial?: boolean
 }
 
 export function membershipInfo(expiresAt: string | null, now = new Date()): MembershipInfo {
@@ -65,5 +67,13 @@ export async function getParentMembership(
   const row = await env.DB.prepare(
     'SELECT id, membership_expires_at AS expires_at FROM family WHERE parent_user_id = ? ORDER BY created_at LIMIT 1',
   ).bind(parentId).first<{ id: string; expires_at: string | null }>()
-  return { familyId: row?.id ?? null, ...membershipInfo(row?.expires_at ?? null) }
+  if (!row) return { familyId: null, ...membershipInfo(null), trial: false }
+  // 试用判定：流水里只有注册试用一条。一旦正式开通/兑换/得邀请奖励，就不再是试用。
+  const grants = await env.DB.prepare(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN note = '注册试用' THEN 1 ELSE 0 END) AS trial_count
+     FROM membership_grant WHERE family_id = ?`,
+  ).bind(row.id).first<{ total: number; trial_count: number | null }>()
+  const trial = grants?.total === 1 && grants?.trial_count === 1
+  return { familyId: row.id, ...membershipInfo(row.expires_at), trial }
 }

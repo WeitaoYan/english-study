@@ -381,6 +381,8 @@ export interface MembershipInfo {
   expiresAt: string | null
   active: boolean
   daysLeft: number
+  // 是否仍在注册试用期（只有试用流水、还没正式开通/续费过）；家长端接口返回。
+  trial?: boolean
 }
 
 // 会员定价（2026-12-21 定）：手动转账 + 管理员后台开通或发放兑换码自助兑换，无自动续费。
@@ -704,6 +706,18 @@ export function formatDateCN(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return '—'
   return date.toLocaleDateString('zh-CN', {
     month: 'short',
+    day: 'numeric',
+  })
+}
+
+// 完整年月日，如「2027年1月5日」，会员有效期这类要看清年份的日期用它。
+export function formatDateFullCN(value: string | null | undefined): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: 'long',
     day: 'numeric',
   })
 }

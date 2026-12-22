@@ -163,6 +163,7 @@ parent.get('/membership', async (c) => {
     expiresAt: membership.expiresAt,
     active: membership.active,
     daysLeft: membership.daysLeft,
+    trial: membership.trial ?? false,
   })
 })
 
@@ -266,7 +267,7 @@ parent.post('/membership/redeem', async (c) => {
     throw error
   }
 
-  return c.json({ days: row.days, ...membershipInfo(expiresAt) })
+  return c.json({ days: row.days, ...membershipInfo(expiresAt), trial: false })
 })
 
 // 邀请好友：每位家长都能创建邀请码，朋友用码注册成功后，

@@ -10,7 +10,7 @@ import {
   TicketPercent,
   Users,
 } from 'lucide-vue-next'
-import { formatDateTimeCN, MEMBERSHIP_PRICE_TEXT, type ChildSummary, type MembershipInfo } from '@english-study/shared'
+import { formatDateFullCN, formatDateTimeCN, MEMBERSHIP_PRICE_TEXT, type ChildSummary, type MembershipInfo } from '@english-study/shared'
 
 const api = useApi()
 const toast = useToast()
@@ -32,6 +32,17 @@ const redeemError = ref('')
 const activeChildren = computed(() => children.value.filter((child) => child.status === 'active'))
 const totalPending = computed(() => children.value.reduce((sum, child) => sum + child.pendingRewards, 0))
 const learnedToday = computed(() => children.value.filter((child) => child.today.answered > 0).length)
+
+// 会员卡片状态：存量家庭回填的 2099 到期按长期有效展示，不显示具体日期和剩余天数。
+const membershipLongTerm = computed(() => !!membership.value?.active && membership.value.daysLeft > 3650)
+const membershipStatus = computed(() => {
+  const info = membership.value
+  if (!info) return ''
+  if (!info.active) return info.expiresAt ? '已到期' : '未开通'
+  if (membershipLongTerm.value) return '长期有效'
+  if (info.trial) return '试用中'
+  return '会员有效'
+})
 
 async function load() {
   loading.value = true
@@ -130,15 +141,53 @@ onMounted(load)
     </PageHeader>
 
     <section
-      v-if="membership && !membership.active"
-      class="mb-6 flex items-start gap-3 rounded-2xl border border-danger/20 bg-danger-soft px-4 py-3.5"
+      v-if="membership"
+      class="mb-6 flex items-start gap-3 rounded-2xl border px-4 py-4"
+      :class="!membership.active
+        ? 'border-danger/20 bg-danger-soft'
+        : membership.daysLeft <= 7 && !membershipLongTerm
+          ? 'border-clay/25 bg-clay-soft'
+          : 'border-forest/15 bg-forest-soft/60'"
     >
-      <Crown :size="17" class="mt-0.5 shrink-0 text-danger" />
-      <div class="min-w-0 flex-1 text-xs leading-relaxed">
-        <p class="font-medium text-danger">会员已到期，孩子暂时不能开始新的练习</p>
-        <p class="mt-0.5 text-muted">
-          学习报告和已学内容都还在，不会丢失。续费 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用；
-          有兑换码可在这里自助兑换、立即恢复练习，也可以联系管理员转账开通。
+      <Crown
+        :size="20"
+        class="mt-0.5 shrink-0"
+        :class="!membership.active ? 'text-danger' : membership.daysLeft <= 7 && !membershipLongTerm ? 'text-clay' : 'text-forest'"
+      />
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <p class="text-base font-medium text-ink">家庭会员</p>
+          <span
+            :class="!membership.active ? 'chip-danger' : membership.daysLeft <= 7 && !membershipLongTerm ? 'chip-clay' : 'chip-forest'"
+          >{{ membershipStatus }}</span>
+        </div>
+        <p class="mt-1.5 text-sm text-ink">
+          <template v-if="membershipLongTerm">长期有效，一个会员全家孩子都能用。</template>
+          <template v-else-if="membership.active">
+            有效期至 <span class="font-medium">{{ formatDateFullCN(membership.expiresAt) }}</span>，还剩 {{ membership.daysLeft }} 天。
+          </template>
+          <template v-else-if="membership.expiresAt">
+            已于 {{ formatDateFullCN(membership.expiresAt) }} 到期，孩子暂时不能开始新的练习。
+          </template>
+          <template v-else>尚未开通会员，孩子暂时不能开始新的练习。</template>
+        </p>
+        <p class="mt-1 text-xs leading-relaxed text-muted">
+          <template v-if="!membership.active">
+            学习报告和已学内容都还在，不会丢失。续费 {{ MEMBERSHIP_PRICE_TEXT }}，一个会员全家孩子都能用；
+            有兑换码可在这里自助兑换、立即恢复练习，也可以联系管理员转账开通。
+          </template>
+          <template v-else-if="membership.trial && !membershipLongTerm">
+            这是注册赠送的试用期，到期后孩子将不能开始新的练习。续费 {{ MEMBERSHIP_PRICE_TEXT }}，
+            有兑换码可在这里自助兑换，也可以联系管理员转账开通；提前续费从原到期时间往后叠加，不吃亏。
+          </template>
+          <template v-else-if="membership.daysLeft <= 7 && !membershipLongTerm">
+            到期后孩子将不能开始新的练习。续费 {{ MEMBERSHIP_PRICE_TEXT }}，有兑换码可在这里自助兑换，
+            也可以联系管理员转账开通；提前续费从原到期时间往后叠加，不吃亏。
+          </template>
+          <template v-else>
+            一个会员全家孩子都能用。续费 {{ MEMBERSHIP_PRICE_TEXT }}，有兑换码可在这里自助兑换；
+            提前续费从原到期时间往后叠加，不吃亏。
+          </template>
           <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册</NuxtLink>成功还能得一个月会员。
         </p>
       </div>
@@ -147,34 +196,6 @@ onMounted(load)
         兑换码续费
       </button>
     </section>
-    <section
-      v-else-if="membership && membership.daysLeft <= 7"
-      class="mb-6 flex items-start gap-3 rounded-2xl border border-clay/25 bg-clay-soft px-4 py-3.5"
-    >
-      <Crown :size="17" class="mt-0.5 shrink-0 text-clay" />
-      <div class="min-w-0 flex-1 text-xs leading-relaxed">
-        <p class="font-medium text-ink">会员还剩 {{ membership.daysLeft }} 天</p>
-        <p class="mt-0.5 text-muted">
-          到期时间 {{ formatDateTimeCN(membership.expiresAt) }}，到期后孩子将不能开始新的练习。
-          续费 {{ MEMBERSHIP_PRICE_TEXT }}，有兑换码可在这里自助兑换，也可以联系管理员转账开通；
-          提前续费从原到期时间往后叠加，不吃亏。
-          <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册</NuxtLink>成功还能得一个月会员。
-        </p>
-      </div>
-      <button class="btn-primary btn-sm shrink-0" @click="redeemOpen = true">
-        <TicketPercent :size="14" />
-        兑换码续费
-      </button>
-    </section>
-    <p v-else-if="membership && membership.daysLeft <= 3650" class="mb-6 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted">
-      <Crown :size="12" />
-      会员有效至 {{ formatDateTimeCN(membership.expiresAt) }}（还剩 {{ membership.daysLeft }} 天）· 续费 {{ MEMBERSHIP_PRICE_TEXT }} ·
-      <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册得一个月会员</NuxtLink>
-      <button class="btn-ghost btn-sm ml-1" @click="redeemOpen = true">
-        <TicketPercent :size="13" />
-        兑换码续费
-      </button>
-    </p>
 
     <LoadingBlock v-if="loading" :lines="5" label="正在读取孩子学习数据" />
 

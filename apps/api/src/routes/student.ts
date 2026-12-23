@@ -448,8 +448,11 @@ student.post('/practice/sessions', async (c) => {
   // 专项练习：套题 id 与固定题型；specialPoolRows 是全部指定单元的词（干扰项池）。
   let specialPracticeId: string | null = null
   let specialFixedType: QuestionType | null = null
-  // 错词重练：每个词有自己的固定题型（取自报告里它原来错过的题型）。
-  let mistakeFixedTypes: Map<string, QuestionType> | null = null
+  // 错词重练：每道题有自己的固定题型（取自报告里它原来错过的题型），
+  // 与 selected 一一对应。同一个词可能在两种题型下都进每题型前 3，
+  // 那就出两道不同题型的题；不能按词 id 存 Map，后写的题型会覆盖先写的，
+  // 两道题就变成一模一样（2026-12-22 当当 clothes 句子填空连出两次）。
+  let mistakeFixedTypeList: Array<QuestionType | undefined> | null = null
   let specialPoolRows: JoinedWordRow[] | null = null
   // 单元练习：当前练的单元的全部词。干扰项池必须用这个单元的词，不能按
   // 词的“首属单元”（WORD_COLUMNS 里 sort_order 最小的那个单元）取——
@@ -621,8 +624,16 @@ student.post('/practice/sessions', async (c) => {
         message: '这些错词暂时出不了对应的题型，练几局再来看看',
       })
     }
-    selected = eligible.map((item) => item.row)
-    mistakeFixedTypes = new Map(eligible.map((item) => [item.row.id, item.type]))
+    // 同一个词的两种题型错开排，不相邻出现。
+    const ordered: typeof eligible = []
+    const pending = [...eligible]
+    while (pending.length) {
+      const lastWordId = ordered[ordered.length - 1]?.row.id
+      const index = pending.findIndex((item) => item.row.id !== lastWordId)
+      ordered.push(pending.splice(index === -1 ? 0 : index, 1)[0]!)
+    }
+    selected = ordered.map((item) => item.row)
+    mistakeFixedTypeList = ordered.map((item) => item.type)
     // 干扰项从错词所在单元的全部词里取（池子更大，看图/听音题才有足够选项）。
     specialPoolRows = allRows
   } else {
@@ -692,11 +703,11 @@ student.post('/practice/sessions', async (c) => {
   // 人工题一次查齐本局所有词（按词+题型取最新），不再逐题查。
   const manualQuestions = await loadManualQuestions(c.env, selected.map((row) => row.id))
   const questions: QuestionPayload[] = []
-  for (const row of selected) {
+  for (const [selectedIndex, row] of selected.entries()) {
     const pool = specialPoolRows
       || (mode === 'unit' && unitPracticeRows ? unitPracticeRows : (row.unit_id ? (context.get(row.unit_id) || [row]) : [row]))
-    // 错词重练每个词有自己的固定题型；专项练习全队一种题型。
-    const fixedType = mistakeFixedTypes?.get(row.id) ?? specialFixedType ?? undefined
+    // 错词重练每道题有自己的固定题型；专项练习全队一种题型。
+    const fixedType = mistakeFixedTypeList?.[selectedIndex] ?? specialFixedType ?? undefined
     const word = mapWord(row)
     // 目标题型：固定题型，或按轮换从该词能出的题型里挑；
     // 有没过关的核心题型时先出它（复习/单元练习优先补短板）。

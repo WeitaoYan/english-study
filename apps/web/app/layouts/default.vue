@@ -56,9 +56,11 @@ async function submitSwitchBack() {
 
 interface NavItem {
   label: string
-  to: string
+  to?: string
   icon: Component
   exact?: boolean
+  // 移动端分组 tab：点开上拉菜单选子项（桌面侧边栏仍平铺全部）。
+  children?: NavItem[]
 }
 
 const studentNav: NavItem[] = [
@@ -94,6 +96,31 @@ const navItems = computed(() => {
   return studentNav
 })
 
+// 移动端底部 tab：管理员 10 项平铺太挤，合并成概览 + 内容 + 运营三组，
+// 后两组点开上拉菜单；家长/学生本来就 4 项，不分组。
+const mobileNavItems = computed<NavItem[]>(() => {
+  if (auth.user.value?.role !== 'admin') return navItems.value
+  return [
+    adminNav[0]!,
+    { label: '内容管理', icon: Library, children: adminNav.slice(1, 6) },
+    { label: '用户运营', icon: Users, children: adminNav.slice(6) },
+  ]
+})
+
+const openGroup = ref<string | null>(null)
+watch(() => route.path, () => {
+  openGroup.value = null
+})
+
+function toggleGroup(item: NavItem) {
+  openGroup.value = openGroup.value === item.label ? null : item.label
+}
+
+function itemActive(item: NavItem): boolean {
+  if (item.children) return item.children.some((child) => itemActive(child))
+  return item.to ? active(item.to, item.exact) : false
+}
+
 const roleMeta = computed(() => {
   if (auth.user.value?.switchedFromParent) {
     return { label: '孩子视角', note: '由家长切换进入，切回需验证家长密码', icon: GraduationCap }
@@ -107,7 +134,8 @@ const roleMeta = computed(() => {
   return { label: '学生端', note: '按课本，稳步记单词', icon: GraduationCap }
 })
 
-function active(to: string, exact?: boolean) {
+function active(to: string | undefined, exact?: boolean) {
+  if (!to) return false
   if (exact) return route.path === to
   return route.path === to || route.path.startsWith(`${to}/`)
 }
@@ -254,23 +282,64 @@ async function signOut() {
       </div>
     </main>
 
+    <!-- 移动端分组菜单：点分组 tab 从底部上拉，选子项后关闭。 -->
+    <template v-for="item in mobileNavItems" :key="`sheet-${item.label}`">
+      <div
+        v-if="item.children && openGroup === item.label"
+        class="fixed inset-0 z-40 bg-ink/30 lg:hidden"
+        @click="openGroup = null"
+      />
+      <div
+        v-if="item.children && openGroup === item.label"
+        class="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-50 rounded-2xl border border-line/80 bg-paper p-2 shadow-[0_18px_40px_-18px_rgba(34,48,42,0.45)] lg:hidden"
+      >
+        <p class="eyebrow px-3 pb-1 pt-2">{{ item.label }}</p>
+        <NuxtLink
+          v-for="child in item.children"
+          :key="child.to"
+          :to="child.to"
+          class="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition"
+          :class="itemActive(child)
+            ? 'bg-forest text-white'
+            : 'text-ink-soft active:bg-forest-soft/70'"
+        >
+          <component :is="child.icon" :size="17" :stroke-width="1.8" />
+          <span class="flex-1">{{ child.label }}</span>
+          <ChevronRight v-if="itemActive(child)" :size="14" class="opacity-60" />
+        </NuxtLink>
+      </div>
+    </template>
+
     <!-- 移动端底部 TabBar：只在小屏出现，PC 端仍用左侧边栏切换。 -->
     <nav
       class="fixed inset-x-0 bottom-0 z-40 border-t border-line/80 bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
       aria-label="底部导航"
     >
       <div class="flex">
-        <NuxtLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="flex min-w-0 flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-1.5"
-          :class="active(item.to, item.exact) ? 'text-forest' : 'text-muted'"
-        >
-          <span class="h-1 w-6 rounded-full" :class="active(item.to, item.exact) ? 'bg-forest' : 'bg-transparent'" />
-          <component :is="item.icon" :size="20" :stroke-width="1.8" />
-          <span class="w-full truncate text-center text-[10px] font-medium leading-tight">{{ item.label }}</span>
-        </NuxtLink>
+        <template v-for="item in mobileNavItems" :key="item.label">
+          <button
+            v-if="item.children"
+            type="button"
+            class="flex min-w-0 flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-1.5"
+            :class="itemActive(item) || openGroup === item.label ? 'text-forest' : 'text-muted'"
+            @click="toggleGroup(item)"
+          >
+            <span class="h-1 w-6 rounded-full" :class="itemActive(item) ? 'bg-forest' : 'bg-transparent'" />
+            <component :is="item.icon" :size="20" :stroke-width="1.8" />
+            <span class="w-full truncate text-center text-[10px] font-medium leading-tight">{{ item.label }}</span>
+          </button>
+          <NuxtLink
+            v-else
+            :to="item.to"
+            class="flex min-w-0 flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-1.5"
+            :class="itemActive(item) ? 'text-forest' : 'text-muted'"
+            @click="openGroup = null"
+          >
+            <span class="h-1 w-6 rounded-full" :class="itemActive(item) ? 'bg-forest' : 'bg-transparent'" />
+            <component :is="item.icon" :size="20" :stroke-width="1.8" />
+            <span class="w-full truncate text-center text-[10px] font-medium leading-tight">{{ item.label }}</span>
+          </NuxtLink>
+        </template>
       </div>
     </nav>
 

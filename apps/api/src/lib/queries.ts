@@ -20,20 +20,47 @@ export interface JoinedWordRow extends WordRow {
   wm_updated_at: string | null
 }
 
-export const WORD_COLUMNS = `
-  w.*,
-  (SELECT uw2.unit_id FROM unit_word uw2
-    WHERE uw2.word_id = w.id AND uw2.enabled = 1
-    ORDER BY uw2.sort_order LIMIT 1) AS unit_id,
-  (SELECT wi.image_url FROM word_image wi
-    WHERE wi.word_id = w.id AND wi.status = 'approved'
-    ORDER BY wi.created_at DESC LIMIT 1) AS image_url,
-  (SELECT wi.attribution FROM word_image wi
-    WHERE wi.word_id = w.id AND wi.status = 'approved'
-    ORDER BY wi.created_at DESC LIMIT 1) AS image_attribution,
-  (SELECT wa.audio_url FROM word_audio wa
-    WHERE wa.word_id = w.id AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1) AS audio_url
-`
+/** 取词时要不要带图/音频子查询。专项固定题型用不到的那一半可以省掉：
+ * 释义/补全/句填两样都不用，看图只用图，听音/听词选音只用音频
+ * （eligibility 与干扰项池的依赖已逐题型核对，见 questions.ts）。 */
+export interface WordMediaNeeds {
+  image: boolean
+  audio: boolean
+}
+
+const ALL_MEDIA: WordMediaNeeds = { image: true, audio: true }
+
+/**
+ * 单词行 + 首属单元/最新已批准图/最新已批准音频三组子查询。
+ * unitIdExpr：调用方已经 JOIN 了 unit_word 时直接传 'uw.unit_id'，
+ * 省掉首属单元子查询；没 JOIN 的传 null，走首属单元子查询。
+ * media 不需要的部分用 NULL 占位，mapWord 读到的字段形状不变。
+ */
+function wordColumns(unitIdExpr: string | null, media: WordMediaNeeds = ALL_MEDIA): string {
+  const unitId = unitIdExpr
+    ? `${unitIdExpr} AS unit_id`
+    : `(SELECT uw2.unit_id FROM unit_word uw2
+        WHERE uw2.word_id = w.id AND uw2.enabled = 1
+        ORDER BY uw2.sort_order LIMIT 1) AS unit_id`
+  const image = media.image
+    ? `(SELECT wi.image_url FROM word_image wi
+        WHERE wi.word_id = w.id AND wi.status = 'approved'
+        ORDER BY wi.created_at DESC LIMIT 1) AS image_url,
+       (SELECT wi.attribution FROM word_image wi
+        WHERE wi.word_id = w.id AND wi.status = 'approved'
+        ORDER BY wi.created_at DESC LIMIT 1) AS image_attribution`
+    : `NULL AS image_url, NULL AS image_attribution`
+  const audio = media.audio
+    ? `(SELECT wa.audio_url FROM word_audio wa
+        WHERE wa.word_id = w.id AND wa.status = 'approved'
+        ORDER BY wa.created_at DESC LIMIT 1) AS audio_url`
+    : `NULL AS audio_url`
+  return `w.*, ${unitId}, ${image}, ${audio}`
+}
+
+export const WORD_COLUMNS = wordColumns(null)
+/** 已 JOIN unit_word uw 的查询用：unit_id 直接取当前单元，不查首属单元。 */
+export const UNIT_WORD_COLUMNS = wordColumns('uw.unit_id')
 
 export const MASTERY_COLUMNS = `
   wm.id AS wm_id,
@@ -83,7 +110,7 @@ export async function getWordsForUnit(
   unitId: string,
 ): Promise<JoinedWordRow[]> {
   const { results } = await env.DB.prepare(
-    `SELECT ${WORD_COLUMNS}, ${MASTERY_COLUMNS}
+    `SELECT ${UNIT_WORD_COLUMNS}, ${MASTERY_COLUMNS}
      FROM unit_word uw
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
@@ -99,7 +126,7 @@ export async function getUnitWords(
   unitId: string,
 ): Promise<Word[]> {
   const { results } = await env.DB.prepare(
-    `SELECT ${WORD_COLUMNS}
+    `SELECT ${UNIT_WORD_COLUMNS}
      FROM unit_word uw
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      WHERE uw.unit_id = ? AND uw.enabled = 1
@@ -217,12 +244,17 @@ export async function getWordsForUnits(
   env: Env,
   userId: string,
   unitIds: string[],
+  media: WordMediaNeeds = ALL_MEDIA,
 ): Promise<Map<string, JoinedWordRow[]>> {
   const map = new Map<string, JoinedWordRow[]>()
   if (!unitIds.length) return map
   const placeholders = unitIds.map(() => '?').join(',')
+  // unit_id 直接取 uw.unit_id 按实际所属单元分组。原来用首属单元子查询
+  // 分组：词在两个所选单元里时两行都归到首属单元，flat 成干扰项池后
+  // 同词出现两次、专项抽题可能抽中两次。改后每单元各一份，池子在
+  // 调用方按词 id 去重（dedupeWordRows）。
   const { results } = await env.DB.prepare(
-    `SELECT ${WORD_COLUMNS}, ${MASTERY_COLUMNS}
+    `SELECT ${wordColumns('uw.unit_id', media)}, ${MASTERY_COLUMNS}
      FROM unit_word uw
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
@@ -237,6 +269,11 @@ export async function getWordsForUnits(
   return map
 }
 
+/** 干扰项池按词去重：同词在多个所选单元里只留一份（先到先得）。 */
+export function dedupeWordRows(rows: JoinedWordRow[]): JoinedWordRow[] {
+  return [...new Map(rows.map((row) => [row.id, row])).values()]
+}
+
 export async function getWordById(
   env: Env,
   userId: string,
@@ -248,6 +285,28 @@ export async function getWordById(
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
      WHERE w.id = ?`,
   ).bind(userId, wordId).first<JoinedWordRow>()
+}
+
+/**
+ * 判题专用瘦查询：expectedAnswer / explanationForRow 只用拼写、释义、
+ * 例句、搭配，听词选音的答案是录音地址才需要 audio_url；图、首属
+ * 单元、掌握度都不用（掌握度判题时另查）。每题省约 8 行。
+ */
+export async function getWordForAnswer(
+  env: Env,
+  wordId: string,
+  needAudio: boolean,
+): Promise<JoinedWordRow | null> {
+  const audio = needAudio
+    ? `(SELECT wa.audio_url FROM word_audio wa
+        WHERE wa.word_id = w.id AND wa.status = 'approved'
+        ORDER BY wa.created_at DESC LIMIT 1) AS audio_url`
+    : `NULL AS audio_url`
+  return env.DB.prepare(
+    `SELECT w.*, NULL AS unit_id, NULL AS image_url, NULL AS image_attribution, ${audio}
+     FROM word w
+     WHERE w.id = ?`,
+  ).bind(wordId).first<JoinedWordRow>()
 }
 
 export interface TextbookRow {
@@ -309,50 +368,64 @@ export async function getTextbookProgress(
 
   // 只统计家长指定的课本：不加 child_textbook 过滤会全表扫 unit_word
   // （全部 22 本课本的词），仪表盘每次打开都付这个钱。
-  const { results: progress } = await env.DB.prepare(
-    `SELECT u.textbook_id,
-       COUNT(DISTINCT uw.word_id) AS word_count,
-       COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words,
-       COUNT(DISTINCT CASE WHEN wm.is_weak = 1 OR (wm.next_review_time IS NOT NULL AND wm.next_review_time <= ?)
-         THEN uw.word_id END) AS due_count
+  // 一条逐词查询在 JS 里聚合：原来 progress 聚合与 learnedByTextbook
+  // 两条整本 JOIN 各扫一遍指定课本的 unit_word，算的是同一批词。
+  // 同词在同课本多个单元出现时按 (textbook_id, word_id) 去重，
+  // 与原 COUNT(DISTINCT word_id) 口径一致；wm 每词一行，去重不影响判定。
+  const { results: wordRows } = await env.DB.prepare(
+    `SELECT u.textbook_id, uw.word_id,
+       wm.id AS wm_id, wm.is_weak, wm.next_review_time
      FROM child_textbook ct
      JOIN unit u ON u.textbook_id = ct.textbook_id
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
-     WHERE ct.student_user_id = ?
-     GROUP BY u.textbook_id`,
-  ).bind(now, userId, userId).all<{
+     WHERE ct.student_user_id = ?`,
+  ).bind(userId, userId).all<{
     textbook_id: string
-    word_count: number
-    learned_words: number
-    due_count: number
+    word_id: string
+    wm_id: string | null
+    is_weak: number | null
+    next_review_time: string | null
   }>()
-
-  // 已掌握数按核心三项版算（见 coreMastery.ts）：SQL 聚合算不准，
-  // 先取每本课本已学词的 id，再与已掌握集合求交集。
-  const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId))
-  const { results: learnedByTextbook } = await env.DB.prepare(
-    `SELECT u.textbook_id, uw.word_id
-     FROM child_textbook ct
-     JOIN unit u ON u.textbook_id = ct.textbook_id
-     JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
-     JOIN word w ON w.id = uw.word_id AND w.enabled = 1
-     JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
-     WHERE ct.student_user_id = ?
-     GROUP BY u.textbook_id, uw.word_id`,
-  ).bind(userId, userId).all<{ textbook_id: string; word_id: string }>()
-  const masteredByTextbook = new Map<string, number>()
-  for (const row of learnedByTextbook || []) {
-    if (!mastered.has(row.word_id)) continue
-    masteredByTextbook.set(row.textbook_id, (masteredByTextbook.get(row.textbook_id) || 0) + 1)
+  interface TextbookAgg {
+    words: Map<string, { learned: boolean; due: boolean }>
+  }
+  const aggByTextbook = new Map<string, TextbookAgg>()
+  const learnedIds: string[] = []
+  for (const row of wordRows || []) {
+    let agg = aggByTextbook.get(row.textbook_id)
+    if (!agg) {
+      agg = { words: new Map() }
+      aggByTextbook.set(row.textbook_id, agg)
+    }
+    if (agg.words.has(row.word_id)) continue
+    const learned = row.wm_id !== null
+    agg.words.set(row.word_id, {
+      learned,
+      due: learned && (row.is_weak === 1
+        || (row.next_review_time !== null && row.next_review_time <= now)),
+    })
+    if (learned) learnedIds.push(row.word_id)
   }
 
-  const byId = new Map((progress || []).map((row) => [row.textbook_id, row]))
+  // 已掌握数按核心三项版算（见 coreMastery.ts）：SQL 聚合算不准，
+  // 与已掌握集合求交集。没传 masteredIds 时只查指定课本已学词的
+  // core3，不读该孩子全部掌握度行。
+  const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId, learnedIds))
   return (textbooks || []).map((row) => {
-    const stats = byId.get(row.id)
-    const wordCount = stats?.word_count || 0
-    const learned = stats?.learned_words || 0
+    const agg = aggByTextbook.get(row.id)
+    let learned = 0
+    let dueCount = 0
+    let masteredWords = 0
+    if (agg) {
+      for (const [wordId, stats] of agg.words) {
+        if (stats.learned) learned += 1
+        if (stats.due) dueCount += 1
+        if (stats.learned && mastered.has(wordId)) masteredWords += 1
+      }
+    }
+    const wordCount = agg ? agg.words.size : 0
     return {
       id: row.id,
       name: row.name,
@@ -364,8 +437,8 @@ export async function getTextbookProgress(
       unitCount: row.unit_count,
       wordCount,
       learnedWords: learned,
-      masteredWords: masteredByTextbook.get(row.id) || 0,
-      dueCount: stats?.due_count || 0,
+      masteredWords,
+      dueCount,
       progress: wordCount ? Math.round((learned / wordCount) * 100) : 0,
     }
   })
@@ -378,41 +451,88 @@ export async function getUnitProgress(
   masteredIds?: Set<string>,
 ): Promise<UnitProgressRow[]> {
   const now = new Date().toISOString()
+  // 一条逐词查询在 JS 里聚合（原来聚合 + learnedByUnit 两条整本 JOIN）。
+  // LEFT JOIN 保留零词单元；同词同单元只一行（unit_word 唯一约束），
+  // 仍按 word_id 去重与原 COUNT(DISTINCT) 口径对齐。停用词 w.id 为
+  // NULL，不计入 word_count、也不算已学（与原聚合一致）。
   const { results } = await env.DB.prepare(
     `SELECT u.id, u.textbook_id, u.unit_no, u.unit_name, u.sort_order,
-       COUNT(DISTINCT CASE WHEN w.id IS NOT NULL THEN uw.word_id END) AS word_count,
-       COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words,
-       COUNT(DISTINCT CASE WHEN wm.is_weak = 1 OR (wm.next_review_time IS NOT NULL AND wm.next_review_time <= ?)
-         THEN uw.word_id END) AS due_count,
-       COUNT(DISTINCT CASE WHEN wm.is_weak = 1 THEN uw.word_id END) AS weak_words,
-       MAX(wm.updated_at) AS last_studied_at
+       uw.word_id, w.id AS enabled_word_id,
+       wm.id AS wm_id, wm.is_weak, wm.next_review_time, wm.updated_at AS wm_updated_at
      FROM unit u
      LEFT JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      LEFT JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
      WHERE u.textbook_id = ?
-     GROUP BY u.id
      ORDER BY u.sort_order, u.unit_no`,
-  ).bind(now, userId, textbookId).all<UnitProgressRow>()
-  // 已掌握数按核心三项版算：先取每单元已学词的 id，再与已掌握集合求交集。
-  const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId))
-  const { results: learnedByUnit } = await env.DB.prepare(
-    `SELECT uw.unit_id, uw.word_id
-     FROM unit u
-     JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
-     JOIN word w ON w.id = uw.word_id AND w.enabled = 1
-     JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
-     WHERE u.textbook_id = ?
-     GROUP BY uw.unit_id, uw.word_id`,
-  ).bind(userId, textbookId).all<{ unit_id: string; word_id: string }>()
-  const masteredByUnit = new Map<string, number>()
-  for (const row of learnedByUnit || []) {
-    if (!mastered.has(row.word_id)) continue
-    masteredByUnit.set(row.unit_id, (masteredByUnit.get(row.unit_id) || 0) + 1)
+  ).bind(userId, textbookId).all<{
+    id: string
+    textbook_id: string
+    unit_no: number
+    unit_name: string
+    sort_order: number
+    word_id: string | null
+    enabled_word_id: string | null
+    wm_id: string | null
+    is_weak: number | null
+    next_review_time: string | null
+    wm_updated_at: string | null
+  }>()
+  interface UnitAgg {
+    row: UnitProgressRow
+    seenWords: Set<string>
+    learnedIds: string[]
   }
-  return (results || []).map((row) => ({
-    ...row,
-    mastered_words: masteredByUnit.get(row.id) || 0,
+  const aggByUnit = new Map<string, UnitAgg>()
+  const allLearnedIds: string[] = []
+  for (const row of results || []) {
+    let agg = aggByUnit.get(row.id)
+    if (!agg) {
+      agg = {
+        row: {
+          id: row.id,
+          textbook_id: row.textbook_id,
+          unit_no: row.unit_no,
+          unit_name: row.unit_name,
+          sort_order: row.sort_order,
+          word_count: 0,
+          learned_words: 0,
+          mastered_words: 0,
+          due_count: 0,
+          weak_words: 0,
+          last_studied_at: null,
+        },
+        seenWords: new Set(),
+        learnedIds: [],
+      }
+      aggByUnit.set(row.id, agg)
+    }
+    // MAX(wm.updated_at)：原聚合对全部 JOIN 行取最大，含停用词行
+    // （wm 经 w.id 关联，停用词 wm 为 NULL 不影响最大值）。
+    if (row.wm_updated_at
+      && (!agg.row.last_studied_at || row.wm_updated_at > agg.row.last_studied_at)) {
+      agg.row.last_studied_at = row.wm_updated_at
+    }
+    if (!row.enabled_word_id || !row.word_id || agg.seenWords.has(row.word_id)) continue
+    agg.seenWords.add(row.word_id)
+    agg.row.word_count += 1
+    if (row.wm_id !== null) {
+      agg.row.learned_words += 1
+      agg.learnedIds.push(row.word_id)
+      allLearnedIds.push(row.word_id)
+      if (row.is_weak === 1) agg.row.weak_words += 1
+      if (row.is_weak === 1
+        || (row.next_review_time !== null && row.next_review_time <= now)) {
+        agg.row.due_count += 1
+      }
+    }
+  }
+  // 已掌握数按核心三项版算：与已掌握集合求交集。没传 masteredIds 时
+  // 只查本课本已学词的 core3，不读该孩子全部掌握度行。
+  const mastered = masteredIds ?? (await getCore3MasteredWordIds(env, userId, allLearnedIds))
+  return [...aggByUnit.values()].map((agg) => ({
+    ...agg.row,
+    mastered_words: agg.learnedIds.filter((wordId) => mastered.has(wordId)).length,
   }))
 }
 
@@ -440,9 +560,9 @@ export async function getCalendar(env: Env, userId: string, days = 30) {
     month: '2-digit',
     day: '2-digit',
   }).format(start)
-  // 起始中国日 00:00 对应的 UTC 时刻：用范围比较替代 date() >= ?，
-  // 并用 CROSS JOIN 固定连接顺序，先按 answered_at 范围扫 practice_record
-  // （实测普通 JOIN 会让优化器改从 practice_session 驱动，读该用户全部历史记录）。
+  // 起始中国日 00:00 对应的 UTC 时刻：用范围比较替代 date() >= ?。
+  // practice_record 已冗余 user_id（迁移 0023），按 (user_id, answered_at)
+  // 覆盖索引只扫自己的记录，不再扫全站窗口记录回查 session 过滤。
   // SELECT/GROUP BY 里的 date() 只对范围内行计算，分组语义不变。
   const [startUtc] = cnDayUtcRange(startKey)
   const { results } = await env.DB.prepare(
@@ -451,8 +571,7 @@ export async function getCalendar(env: Env, userId: string, days = 30) {
        COALESCE(SUM(pr.is_correct), 0) AS correct,
        COALESCE(SUM(pr.duration), 0) AS duration_ms
      FROM practice_record pr
-     CROSS JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND pr.answered_at >= ?
+     WHERE pr.user_id = ? AND pr.answered_at >= ?
      GROUP BY day
      ORDER BY day`,
   ).bind(userId, startUtc).all<{

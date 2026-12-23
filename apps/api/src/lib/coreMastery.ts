@@ -85,6 +85,92 @@ interface TypeMasteryRow {
   strength: number
 }
 
+/** D1 单查询绑定参数上限 100：IN 列表按 90 分批（另留 user_id 等参数）。 */
+const IN_CHUNK = 90
+
+function chunkIds(ids: string[]): string[][] {
+  const unique = [...new Set(ids)]
+  const chunks: string[][] = []
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    chunks.push(unique.slice(i, i + IN_CHUNK))
+  }
+  return chunks
+}
+
+/**
+ * 读 word_mastery 行（JOIN word 取核心判定字段）。
+ * wordIds 传了就只读这些词（仪表盘/进度/单元练习只关心本局或
+ * 指定课本的词，不读孩子全部掌握度行）；不传读全部（旧行为）。
+ */
+async function loadMasteryRows(
+  env: Env,
+  userId: string,
+  minStrength: number | null,
+  wordIds?: string[],
+): Promise<WordMasteryCoreRow[]> {
+  const strengthFilter = minStrength === null ? '' : ' AND wm.strength >= ?'
+  const strengthBind = minStrength === null ? [] : [minStrength]
+  if (wordIds === undefined) {
+    const { results } = await env.DB.prepare(
+      `SELECT wm.word_id, wm.strength, w.spelling, w.chinese_def, w.examples
+       FROM word_mastery wm
+       JOIN word w ON w.id = wm.word_id AND w.enabled = 1
+       WHERE wm.user_id = ?${strengthFilter}`,
+    ).bind(userId, ...strengthBind).all<WordMasteryCoreRow>()
+    return results || []
+  }
+  const rows: WordMasteryCoreRow[] = []
+  for (const chunk of chunkIds(wordIds)) {
+    const placeholders = chunk.map(() => '?').join(',')
+    const { results } = await env.DB.prepare(
+      `SELECT wm.word_id, wm.strength, w.spelling, w.chinese_def, w.examples
+       FROM word_mastery wm
+       JOIN word w ON w.id = wm.word_id AND w.enabled = 1
+       WHERE wm.user_id = ?${strengthFilter} AND wm.word_id IN (${placeholders})`,
+    ).bind(userId, ...strengthBind, ...chunk).all<WordMasteryCoreRow>()
+    rows.push(...(results || []))
+  }
+  return rows
+}
+
+/** 读核心三项分题型行；wordIds 语义同 loadMasteryRows。 */
+async function loadTypeRows(
+  env: Env,
+  userId: string,
+  wordIds?: string[],
+): Promise<Map<string, Map<string, number>>> {
+  const strengths = new Map<string, Map<string, number>>()
+  const collect = (rows: TypeMasteryRow[]) => {
+    for (const row of rows) {
+      let perWord = strengths.get(row.word_id)
+      if (!perWord) {
+        perWord = new Map()
+        strengths.set(row.word_id, perWord)
+      }
+      perWord.set(row.question_type, row.strength)
+    }
+  }
+  // 只取核心三项的分题型行：听力/看图/听词选音不参与掌握判定，不读。
+  if (wordIds === undefined) {
+    const { results } = await env.DB.prepare(
+      `SELECT word_id, question_type, strength FROM word_type_mastery
+       WHERE user_id = ? AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
+    ).bind(userId).all<TypeMasteryRow>()
+    collect(results || [])
+    return strengths
+  }
+  for (const chunk of chunkIds(wordIds)) {
+    const placeholders = chunk.map(() => '?').join(',')
+    const { results } = await env.DB.prepare(
+      `SELECT word_id, question_type, strength FROM word_type_mastery
+       WHERE user_id = ? AND word_id IN (${placeholders})
+         AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
+    ).bind(userId, ...chunk).all<TypeMasteryRow>()
+    collect(results || [])
+  }
+  return strengths
+}
+
 function toCoreWord(row: WordMasteryCoreRow): CoreWord {
   return {
     spelling: row.spelling || '',
@@ -95,38 +181,19 @@ function toCoreWord(row: WordMasteryCoreRow): CoreWord {
 
 /**
  * 取该用户核心三项版已掌握的词 id 集合。
- * 规模小（约 177 个有强度记录的词），在 JS 里算；两次查询，读行数可忽略。
+ * wordIds 传了只判这些词（调用方只关心指定课本/本局的词时用，
+ * 结果与全量算完再求交集一致）；不传判全部已学词。
  */
 export async function getCore3MasteredWordIds(
   env: Env,
   userId: string,
+  wordIds?: string[],
 ): Promise<Set<string>> {
-  const { results: wmRows } = await env.DB.prepare(
-    `SELECT wm.word_id, wm.strength, w.spelling, w.chinese_def, w.examples
-     FROM word_mastery wm
-     JOIN word w ON w.id = wm.word_id AND w.enabled = 1
-     WHERE wm.user_id = ? AND wm.strength >= ?`,
-  )
-    .bind(userId, WORD_MASTER_STRENGTH)
-    .all<WordMasteryCoreRow>()
-  // 只取核心三项的分题型行：听力/看图/听词选音不参与掌握判定，不读。
-  const { results: typeRows } = await env.DB.prepare(
-    `SELECT word_id, question_type, strength FROM word_type_mastery
-     WHERE user_id = ? AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
-  )
-    .bind(userId)
-    .all<TypeMasteryRow>()
-  const strengths = new Map<string, Map<string, number>>()
-  for (const row of typeRows || []) {
-    let perWord = strengths.get(row.word_id)
-    if (!perWord) {
-      perWord = new Map()
-      strengths.set(row.word_id, perWord)
-    }
-    perWord.set(row.question_type, row.strength)
-  }
+  if (wordIds !== undefined && !wordIds.length) return new Set()
+  const wmRows = await loadMasteryRows(env, userId, WORD_MASTER_STRENGTH, wordIds)
+  const strengths = await loadTypeRows(env, userId, wordIds)
   const mastered = new Set<string>()
-  for (const row of wmRows || []) {
+  for (const row of wmRows) {
     const word = toCoreWord(row)
     if (isWordMasteredCore3(row.strength, word, strengths.get(row.word_id) ?? new Map())) {
       mastered.add(row.word_id)
@@ -139,37 +206,19 @@ export async function getCore3MasteredWordIds(
  * 取该用户每个词还没过关的核心题型（词 id -> 未过关核心题型列表）。
  * 复习队列与出题轮换用：优先补这些题型。
  * 只含“词强度 >= 1 且答过至少一次”的词（没碰过的词不进复习，只进单元练习的新词组）。
+ * wordIds 传了只算这些词（单元练习只给本单元词挑题型）；
+ * 复习补满逻辑要看全部未过关词来选候选，那里不传。
  */
 export async function getUnpassedCoreTypeMap(
   env: Env,
   userId: string,
+  wordIds?: string[],
 ): Promise<Map<string, CoreType[]>> {
-  const { results: wmRows } = await env.DB.prepare(
-    `SELECT wm.word_id, wm.strength, w.spelling, w.chinese_def, w.examples
-     FROM word_mastery wm
-     JOIN word w ON w.id = wm.word_id AND w.enabled = 1
-     WHERE wm.user_id = ?`,
-  )
-    .bind(userId)
-    .all<WordMasteryCoreRow>()
-  // 只取核心三项的分题型行：听力/看图/听词选音不参与掌握判定，不读。
-  const { results: typeRows } = await env.DB.prepare(
-    `SELECT word_id, question_type, strength FROM word_type_mastery
-     WHERE user_id = ? AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
-  )
-    .bind(userId)
-    .all<TypeMasteryRow>()
-  const strengths = new Map<string, Map<string, number>>()
-  for (const row of typeRows || []) {
-    let perWord = strengths.get(row.word_id)
-    if (!perWord) {
-      perWord = new Map()
-      strengths.set(row.word_id, perWord)
-    }
-    perWord.set(row.question_type, row.strength)
-  }
   const map = new Map<string, CoreType[]>()
-  for (const row of wmRows || []) {
+  if (wordIds !== undefined && !wordIds.length) return map
+  const wmRows = await loadMasteryRows(env, userId, null, wordIds)
+  const strengths = await loadTypeRows(env, userId, wordIds)
+  for (const row of wmRows) {
     const word = toCoreWord(row)
     const unpassed = unpassedCoreTypes(word, strengths.get(row.word_id) ?? new Map())
     if (unpassed.length > 0) map.set(row.word_id, unpassed)

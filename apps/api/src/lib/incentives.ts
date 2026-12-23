@@ -46,15 +46,15 @@ async function evaluateRule(
 
   if (rule.trigger_type === 'streak_days') {
     const targetDays = Number(params.days ?? 7)
-    // 只查最近足够判定的天数（连续天数最多数到 targetDays 就够），
-    // 用 answered_at 范围 + CROSS JOIN 从记录表时间索引驱动，不扫全部历史。
+    // 只查最近足够判定的天数（连续天数最多数到 targetDays 就够）。
+    // practice_record 已冗余 user_id（迁移 0023），按 (user_id, answered_at)
+    // 覆盖索引只扫自己的记录，不再扫全站窗口记录回查 session 过滤。
     const lookbackDays = Math.max(121, targetDays + 2)
     const since = new Date(Date.now() - lookbackDays * 86400000).toISOString()
     const { results } = await env.DB.prepare(
       `SELECT DISTINCT date(pr.answered_at, '+8 hours') AS day
        FROM practice_record pr
-       CROSS JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND pr.answered_at >= ?
+       WHERE pr.user_id = ? AND pr.answered_at >= ?
        ORDER BY day DESC
        LIMIT ?`,
     ).bind(studentId, since, lookbackDays).all<{ day: string }>()
@@ -86,8 +86,7 @@ async function evaluateRule(
     const row = await env.DB.prepare(
       `SELECT COUNT(*) AS total, COALESCE(SUM(pr.is_correct), 0) AS correct
        FROM practice_record pr
-       CROSS JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND pr.answered_at >= ? AND pr.answered_at < ?`,
+       WHERE pr.user_id = ? AND pr.answered_at >= ? AND pr.answered_at < ?`,
     ).bind(studentId, dayStartUtc, dayEndUtc).first<{ total: number; correct: number }>()
     const accuracy = row && row.total ? (row.correct / row.total) * 100 : 0
     return {
@@ -104,8 +103,7 @@ async function evaluateRule(
       `SELECT COUNT(*) AS total,
               COUNT(DISTINCT CASE WHEN pr.is_correct = 0 THEN pr.word_id END) AS wrong_words
        FROM practice_record pr
-       CROSS JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND pr.answered_at >= ?`,
+       WHERE pr.user_id = ? AND pr.answered_at >= ?`,
     ).bind(studentId, weekStart).first<{ total: number; wrong_words: number }>()
     return {
       met: Boolean(row && row.total >= minAnswers && row.wrong_words < wrongLimit),
@@ -119,8 +117,8 @@ async function evaluateRule(
     const row = await env.DB.prepare(
       `SELECT COUNT(*) AS total
        FROM practice_record pr
-       CROSS JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND ps.mode = 'review'
+       JOIN practice_session ps ON ps.id = pr.session_id
+       WHERE pr.user_id = ? AND ps.mode = 'review'
          AND pr.answered_at >= ? AND pr.answered_at < ?`,
     ).bind(studentId, dayStartUtc, dayEndUtc).first<{ total: number }>()
     return {

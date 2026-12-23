@@ -12,7 +12,7 @@ import type { AppEnv } from '../types'
 import { hashPassword, requireAuth, requireRole } from '../lib/auth'
 import { parseBody, queryInt } from '../lib/http'
 import { getCore3MasteredWordIds } from '../lib/coreMastery'
-import { getCalendar, getWordsForUnits, WORD_COLUMNS, MASTERY_COLUMNS, mapJoinedWord, type JoinedWordRow } from '../lib/queries'
+import { dedupeWordRows, getCalendar, getWordsForUnits, UNIT_WORD_COLUMNS, MASTERY_COLUMNS, mapJoinedWord, type JoinedWordRow } from '../lib/queries'
 import { mapWord } from '../lib/mappers'
 import { availableTypes } from '../lib/questions'
 import { enrichSpecialPractices } from '../lib/special'
@@ -71,11 +71,10 @@ async function periodStats(
   range: { today?: string; since?: string },
 ) {
   // 中国日 D 对应 UTC 区间 [D-1 16:00:00Z, D 16:00:00Z)：用范围比较替代
-  // date(answered_at, '+8 hours') = ?，否则函数包住列、idx_record_time 失效。
-  // CROSS JOIN 固定连接顺序：先按 answered_at 范围扫 practice_record，
-  // 再按 session_id 回查 practice_session——实测普通 JOIN 会让优化器改从
-  // practice_session 驱动，读该孩子全部历史记录。active_days 仍在 SELECT
-  // 里按中国日去重，语义不变。
+  // date(answered_at, '+8 hours') = ?，否则函数包住列、索引失效。
+  // practice_record 已冗余 user_id（迁移 0023），按 (user_id, answered_at)
+  // 覆盖索引只扫该孩子窗口内记录，不再扫全站记录回查 session 过滤。
+  // active_days 仍在 SELECT 里按中国日去重，语义不变。
   let where: string
   let values: string[]
   if (range.today) {
@@ -93,8 +92,7 @@ async function periodStats(
        COALESCE(SUM(pr.duration), 0) AS duration_ms,
        COUNT(DISTINCT date(pr.answered_at, '+8 hours')) AS active_days
      FROM practice_record pr
-     CROSS JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND ${where}`,
+     WHERE pr.user_id = ? AND ${where}`,
   ).bind(studentId, ...values).first<{
     answered: number
     correct: number
@@ -113,18 +111,16 @@ async function periodStats(
 
 async function newWordsSince(env: AppEnv['Bindings'], studentId: string, since: string) {
   // 窗口内答过的词里、窗口前从没答过的。不再全历史 GROUP BY：
-  // 先取窗口内的词，再逐个用 (word_id, answered_at) 索引查更早记录。
+  // 先取窗口内的词，再逐个用 (user_id, word_id, answered_at) 索引查更早记录。
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS total FROM (
        SELECT DISTINCT pr.word_id
        FROM practice_record pr
-       CROSS JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND pr.answered_at >= ?
+       WHERE pr.user_id = ? AND pr.answered_at >= ?
      ) recent
      WHERE NOT EXISTS (
        SELECT 1 FROM practice_record pr2
-       CROSS JOIN practice_session ps2 ON ps2.id = pr2.session_id
-       WHERE ps2.user_id = ? AND pr2.word_id = recent.word_id AND pr2.answered_at < ?
+       WHERE pr2.user_id = ? AND pr2.word_id = recent.word_id AND pr2.answered_at < ?
      )`,
   ).bind(studentId, since, studentId, since).first<{ total: number }>()
   return row?.total || 0
@@ -599,8 +595,14 @@ parent.post('/children/:id/special-practices', async (c) => {
   if ((unitRows || []).length !== uniqueUnitIds.length) {
     return c.json({ error: '包含不存在或未指定给孩子的单元' }, 400)
   }
-  const wordsByUnit = await getWordsForUnits(c.env, child.student_user_id, uniqueUnitIds)
-  const allRows = [...wordsByUnit.values()].flat()
+  // 按固定题型按需取图/音频（eligibility 依赖与学生端开局一致）；
+  // 同词在多个所选单元里只留一份，eligibleWordCount 不重复计数。
+  const media = {
+    image: body.questionType === 'image_choice',
+    audio: body.questionType === 'audio_choice' || body.questionType === 'pronunciation_choice',
+  }
+  const wordsByUnit = await getWordsForUnits(c.env, child.student_user_id, uniqueUnitIds, media)
+  const allRows = dedupeWordRows([...wordsByUnit.values()].flat())
   const eligible = allRows.filter((row) => availableTypes(mapWord(row)).includes(body.questionType))
   if (!eligible.length) {
     return c.json({ error: `所选单元里没有能出「${QUESTION_TYPE_LABELS[body.questionType]}」的单词` }, 400)
@@ -741,48 +743,68 @@ parent.get('/children/:id/report', async (c) => {
   const weekBase = await periodStats(c.env, child.student_user_id, { since: weekStart })
   const newWords = await newWordsSince(c.env, child.student_user_id, weekStart)
 
-  const { results: units } = await c.env.DB.prepare(
-    `SELECT u.id, u.unit_name, t.name AS textbook_name,
-       COUNT(DISTINCT uw.word_id) AS word_count,
-       COUNT(DISTINCT CASE WHEN wm.id IS NOT NULL THEN uw.word_id END) AS learned_words
+  // 一条逐词查询在 JS 里聚合（原来单元聚合 + learnedByUnit 两条整本
+  // JOIN 各扫一遍）。同词同单元只一行，仍按 word_id 去重与原
+  // COUNT(DISTINCT) 口径对齐；HAVING word_count > 0 与 LIMIT 40
+  // 在 JS 里按原排序（grade/semester/sort_order，SQL ORDER BY 保证
+  // 首次出现顺序）过滤截取。
+  const { results: unitWordRows } = await c.env.DB.prepare(
+    `SELECT u.id, u.unit_name, t.name AS textbook_name, uw.word_id, wm.id AS wm_id
      FROM unit u
      JOIN textbook t ON t.id = u.textbook_id AND t.status = 'published'
      JOIN child_textbook ct ON ct.textbook_id = t.id AND ct.student_user_id = ?
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
      JOIN word w ON w.id = uw.word_id AND w.enabled = 1
      LEFT JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
-     GROUP BY u.id
-     HAVING word_count > 0
-     ORDER BY t.grade, t.semester, u.sort_order
-     LIMIT 40`,
+     ORDER BY t.grade, t.semester, u.sort_order`,
   ).bind(child.student_user_id, child.student_user_id).all<{
+    id: string
+    unit_name: string
+    textbook_name: string
+    word_id: string
+    wm_id: string | null
+  }>()
+  interface ReportUnit {
     id: string
     unit_name: string
     textbook_name: string
     word_count: number
     learned_words: number
     mastered_words: number
-  }>()
-  // 已掌握数按核心三项版算：先取每单元已学词的 id，再与已掌握集合求交集。
-  // SQL 里不直接聚合 mastered_words，下面用 JS 回填。
-  const masteredIds = await getCore3MasteredWordIds(c.env, child.student_user_id)
-  const { results: learnedByUnit } = await c.env.DB.prepare(
-    `SELECT uw.unit_id, uw.word_id
-     FROM unit u
-     JOIN textbook t ON t.id = u.textbook_id AND t.status = 'published'
-     JOIN child_textbook ct ON ct.textbook_id = t.id AND ct.student_user_id = ?
-     JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
-     JOIN word w ON w.id = uw.word_id AND w.enabled = 1
-     JOIN word_mastery wm ON wm.word_id = w.id AND wm.user_id = ?
-     GROUP BY uw.unit_id, uw.word_id`,
-  ).bind(child.student_user_id, child.student_user_id).all<{ unit_id: string; word_id: string }>()
-  const masteredByUnit = new Map<string, number>()
-  for (const row of learnedByUnit || []) {
-    if (!masteredIds.has(row.word_id)) continue
-    masteredByUnit.set(row.unit_id, (masteredByUnit.get(row.unit_id) || 0) + 1)
+    seenWords: Set<string>
+    learnedIds: string[]
   }
-  for (const row of units || []) {
-    row.mastered_words = masteredByUnit.get(row.id) || 0
+  const unitAgg = new Map<string, ReportUnit>()
+  const reportLearnedIds: string[] = []
+  for (const row of unitWordRows || []) {
+    let agg = unitAgg.get(row.id)
+    if (!agg) {
+      agg = {
+        id: row.id,
+        unit_name: row.unit_name,
+        textbook_name: row.textbook_name,
+        word_count: 0,
+        learned_words: 0,
+        mastered_words: 0,
+        seenWords: new Set(),
+        learnedIds: [],
+      }
+      unitAgg.set(row.id, agg)
+    }
+    if (agg.seenWords.has(row.word_id)) continue
+    agg.seenWords.add(row.word_id)
+    agg.word_count += 1
+    if (row.wm_id !== null) {
+      agg.learned_words += 1
+      agg.learnedIds.push(row.word_id)
+      reportLearnedIds.push(row.word_id)
+    }
+  }
+  const units = [...unitAgg.values()].filter((row) => row.word_count > 0).slice(0, 40)
+  // 已掌握数按核心三项版算：与已掌握集合求交集，只查指定课本已学词。
+  const masteredIds = await getCore3MasteredWordIds(c.env, child.student_user_id, reportLearnedIds)
+  for (const row of units) {
+    row.mastered_words = row.learnedIds.filter((wordId) => masteredIds.has(wordId)).length
   }
 
   const { results: weakRows } = await c.env.DB.prepare(
@@ -809,8 +831,7 @@ parent.get('/children/:id/report', async (c) => {
     const { results: errors } = await c.env.DB.prepare(
       `SELECT pr.word_id, pr.question_type, COUNT(*) AS wrong
        FROM practice_record pr
-       JOIN practice_session ps ON ps.id = pr.session_id
-       WHERE ps.user_id = ? AND pr.is_correct = 0 AND pr.word_id IN (${placeholders})
+       WHERE pr.user_id = ? AND pr.is_correct = 0 AND pr.word_id IN (${placeholders})
        GROUP BY pr.word_id, pr.question_type
        ORDER BY wrong DESC`,
     ).bind(child.student_user_id, ...weakIds).all<{
@@ -846,8 +867,8 @@ parent.get('/children/:id/report', async (c) => {
   const [todayStartUtc, todayEndUtc] = cnDayUtcRange(today)
   const reviewedToday = await c.env.DB.prepare(
     `SELECT COUNT(DISTINCT pr.word_id) AS total
-     FROM practice_record pr CROSS JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND ps.mode = 'review' AND pr.answered_at >= ? AND pr.answered_at < ?`,
+     FROM practice_record pr JOIN practice_session ps ON ps.id = pr.session_id
+     WHERE pr.user_id = ? AND ps.mode = 'review' AND pr.answered_at >= ? AND pr.answered_at < ?`,
   ).bind(child.student_user_id, todayStartUtc, todayEndUtc).first<{ total: number }>()
   const pending = await c.env.DB.prepare(
     `SELECT COUNT(*) AS total FROM incentive_event
@@ -860,8 +881,7 @@ parent.get('/children/:id/report', async (c) => {
   const { results: typeRows } = await c.env.DB.prepare(
     `SELECT pr.question_type, COUNT(*) AS answered, COALESCE(SUM(pr.is_correct), 0) AS correct
      FROM practice_record pr
-     CROSS JOIN practice_session ps ON ps.id = pr.session_id
-     WHERE ps.user_id = ? AND pr.answered_at >= ?
+     WHERE pr.user_id = ? AND pr.answered_at >= ?
      GROUP BY pr.question_type`,
   ).bind(child.student_user_id, since).all<{
     question_type: QuestionType
@@ -871,9 +891,8 @@ parent.get('/children/:id/report', async (c) => {
   const { results: typeErrorRows } = await c.env.DB.prepare(
     `SELECT pr.question_type, w.spelling, w.chinese_def, COUNT(*) AS wrong
      FROM practice_record pr
-     CROSS JOIN practice_session ps ON ps.id = pr.session_id
      JOIN word w ON w.id = pr.word_id
-     WHERE ps.user_id = ? AND pr.is_correct = 0 AND pr.answered_at >= ?
+     WHERE pr.user_id = ? AND pr.is_correct = 0 AND pr.answered_at >= ?
      GROUP BY pr.question_type, pr.word_id
      ORDER BY wrong DESC, w.spelling ASC
      LIMIT 60`,
@@ -995,7 +1014,7 @@ parent.get('/children/:id/recent-answers', async (c) => {
      FROM practice_record pr
      JOIN practice_session ps ON ps.id = pr.session_id
      JOIN word w ON w.id = pr.word_id
-     WHERE ps.user_id = ?${onlyWrong ? ' AND pr.is_correct = 0' : ''}
+     WHERE pr.user_id = ?${onlyWrong ? ' AND pr.is_correct = 0' : ''}
      ORDER BY pr.answered_at DESC
      LIMIT ?`,
   ).bind(child.student_user_id, limit).all<{
@@ -1283,7 +1302,7 @@ parent.get('/children/:id/words', async (c) => {
   ).all<{ id: string; name: string; version: string; grade: string; semester: string }>()
 
   const { results } = await c.env.DB.prepare(
-    `SELECT ${WORD_COLUMNS}, ${MASTERY_COLUMNS},
+    `SELECT ${UNIT_WORD_COLUMNS}, ${MASTERY_COLUMNS},
        CASE WHEN pwf.id IS NULL THEN 0 ELSE 1 END AS focused
      FROM unit u
      JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1

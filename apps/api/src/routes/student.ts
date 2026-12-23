@@ -548,7 +548,7 @@ student.post('/practice/sessions', async (c) => {
     if (!activeUnitIds.length) {
       return c.json({ error: '套题的单元已不在指定课本里' }, 403)
     }
-    // 只留能出固定题型的词，再打乱抽取；题数取套题设定（不超可出题的词数）。
+    // 只留能出固定题型的词，再轮换抽取（见下方取词逻辑）；题数取套题设定（不超可出题的词数）。
     // 按固定题型按需取图/音频：释义/补全/句填两样都不用，看图只用图，
     // 听音/听词选音只用音频（eligibility 与干扰项依赖已逐题型核对）。
     const media = {
@@ -570,13 +570,31 @@ student.post('/practice/sessions', async (c) => {
         message: `这些单元里没有能出「${QUESTION_TYPE_LABELS[fixedType]}」的单词`,
       })
     }
+    // 轮换取词：按该题型上次答题时间排，最久没练（或没练过）的先出，
+    // 池子没轮完之前连续几组不重复；同时间并列时随机。以前是每组独立
+    // 随机抽，33 个词抽 10 个，第三组可能全是前两组见过的
+    // （2026-12-23 当当四单元句子填空实测）。
+    const { results: lastAnswered } = await c.env.DB.prepare(
+      `SELECT word_id, last_answered_at FROM word_type_mastery
+       WHERE user_id = ? AND question_type = ?`,
+    ).bind(user.id, fixedType).all<{ word_id: string; last_answered_at: string | null }>()
+    const lastByWord = new Map(
+      (lastAnswered || []).map((row) => [row.word_id, row.last_answered_at || '']),
+    )
     const shuffled = [...eligible]
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       ;[shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!]
     }
+    shuffled.sort((a, b) =>
+      (lastByWord.get(a.id) || '').localeCompare(lastByWord.get(b.id) || ''))
     const limit = Math.min(body.limit ?? practice.question_count, practice.question_count)
     selected = shuffled.slice(0, limit)
+    // 组内顺序再打乱，避免按上次时间排的痕迹太明显。
+    for (let i = selected.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[selected[i], selected[j]] = [selected[j]!, selected[i]!]
+    }
     specialPracticeId = practice.id
     specialFixedType = fixedType
     specialPoolRows = allRows

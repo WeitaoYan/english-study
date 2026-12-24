@@ -176,21 +176,23 @@ student.get('/dashboard', async (c) => {
 
   // 已掌握数按核心三项版算（词强度 >= 3 且能出的释义/补全/句填都 >= 2）：
   // “能出”依赖词字段，SQL 里算不准，在 JS 里算。
-  // totals 与已学词列表一条查询拿齐（原来两条各扫一遍全部 word_mastery
-  // + EXISTS 探查），JS 里算 learned/weak/due 与已掌握交集。
+  // totals 与已学词列表一条查询拿齐，JS 里算 learned/weak/due 与已掌握交集。
+  // 指定课本词单用 IN 子查询一次物化（child_textbook -> unit -> unit_word
+  // 全程覆盖索引，迁移 0024），不再对每条 word_mastery 行做三表 EXISTS
+  // 探查；word_mastery 侧走 idx_wm_user_cover 只读索引。停用词不计入：
+  // 复习页本来就不出停用词，仪表盘多算它会造成 8 比 7 这类差 1 的现象。
   const { results: assignedRows } = await c.env.DB.prepare(
     `SELECT wm.word_id, wm.is_weak, wm.next_review_time
      FROM word_mastery wm
-     JOIN word w ON w.id = wm.word_id AND w.enabled = 1
      WHERE wm.user_id = ?
-       -- 首页统计只算指定课本里的词：未指定的课本即使以前学过，也不计入待复习数。
-       -- 停用词（如 "let us"）也不计入：复习页本来就不出停用词，仪表盘多算它会造成 8 比 7 这类差 1 的现象。
-       AND EXISTS (
-         SELECT 1 FROM unit_word uw
-         JOIN unit u ON u.id = uw.unit_id AND uw.enabled = 1
-         JOIN child_textbook ct ON ct.textbook_id = u.textbook_id AND ct.student_user_id = ?
-         WHERE uw.word_id = wm.word_id
-       )`,
+       AND wm.word_id IN (
+         SELECT uw.word_id
+         FROM child_textbook ct
+         JOIN unit u ON u.textbook_id = ct.textbook_id
+         JOIN unit_word uw ON uw.unit_id = u.id AND uw.enabled = 1
+         WHERE ct.student_user_id = ?
+       )
+       AND EXISTS (SELECT 1 FROM word w WHERE w.id = wm.word_id AND w.enabled = 1)`,
   ).bind(user.id, user.id).all<{
     word_id: string
     is_weak: number
@@ -1009,31 +1011,43 @@ student.post('/practice/answer', async (c) => {
     ).run()
   }
 
-  await c.env.DB.prepare(
-    `INSERT INTO practice_record
-      (id, session_id, user_id, question_id, word_id, question_type, prompt, correct_answer,
-       user_answer, is_correct, duration, answered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(
-    uuid('r'),
-    body.sessionId,
-    user.id,
-    planned.questionId || null,
-    word.id,
-    type,
-    body.prompt || planned.stem || planned.prompt,
-    correctAnswer,
-    body.answer,
-    isCorrect ? 1 : 0,
-    body.durationMs,
-    now.toISOString(),
-  ).run()
-
-  await c.env.DB.prepare(
-    `UPDATE practice_session SET correct_count = correct_count + ?,
-       duration_ms = duration_ms + ?
-     WHERE id = ?`,
-  ).bind(isCorrect ? 1 : 0, body.durationMs, body.sessionId).run()
+  // 答题记录 + 按天汇总（practice_daily，迁移 0024）+ 会话计数同批写入：
+  // D1 batch 是事务，三者要么全成要么全不成，汇总不会与记录漂移。
+  // practice_record 必须带 user_id（窗口统计靠它走覆盖索引）。
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO practice_record
+        (id, session_id, user_id, question_id, word_id, question_type, prompt, correct_answer,
+         user_answer, is_correct, duration, answered_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      uuid('r'),
+      body.sessionId,
+      user.id,
+      planned.questionId || null,
+      word.id,
+      type,
+      body.prompt || planned.stem || planned.prompt,
+      correctAnswer,
+      body.answer,
+      isCorrect ? 1 : 0,
+      body.durationMs,
+      now.toISOString(),
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO practice_daily (user_id, day, answered, correct, duration_ms)
+       VALUES (?, ?, 1, ?, ?)
+       ON CONFLICT (user_id, day) DO UPDATE SET
+         answered = answered + 1,
+         correct = correct + excluded.correct,
+         duration_ms = duration_ms + excluded.duration_ms`,
+    ).bind(user.id, dateKeyInCN(now), isCorrect ? 1 : 0, body.durationMs),
+    c.env.DB.prepare(
+      `UPDATE practice_session SET correct_count = correct_count + ?,
+         duration_ms = duration_ms + ?
+       WHERE id = ?`,
+    ).bind(isCorrect ? 1 : 0, body.durationMs, body.sessionId),
+  ])
 
   return c.json({
     isCorrect,

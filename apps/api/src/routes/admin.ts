@@ -17,6 +17,10 @@ import type { WordRow } from '../types'
 const admin = new Hono<AppEnv>()
 admin.use('*', requireAuth, requireRole('admin'))
 
+// 单词列表总数缓存（见 GET /words）：筛选条件 -> 总数，5 分钟 TTL。
+const WORD_COUNT_CACHE_TTL_MS = 5 * 60 * 1000
+const wordCountCache = new Map<string, { at: number; total: number }>()
+
 const ADMIN_WORD_COLUMNS = `
   w.*,
   (SELECT uw2.unit_id FROM unit_word uw2
@@ -44,8 +48,16 @@ function mapAdminWord(row: AdminWordRow) {
   }
 }
 
-admin.get('/stats', async (c) => {
-  const users = await c.env.DB.prepare(
+// 管理员概览计数缓存：全表 COUNT（词库/图片/家庭）+ 近 30 天活跃统计
+// 单次约 3700 行读，是晚间采样最大头。概览数字允许短暂不实时，
+// Worker 内存缓存 10 分钟；最近激励事件仍每次实时查（只读 6 行）。
+// 注意缓存按 isolate 计，多个 isolate 各自一份，最坏情况仍是每
+// isolate 每 10 分钟算一次，远低于每次打开概览都全算。
+const STATS_CACHE_TTL_MS = 10 * 60 * 1000
+let statsCache: { at: number; counts: Awaited<ReturnType<typeof computeAdminCounts>> } | null = null
+
+async function computeAdminCounts(env: AppEnv['Bindings']) {
+  const users = await env.DB.prepare(
     `SELECT
        SUM(CASE WHEN role = 'student' THEN 1 ELSE 0 END) AS students,
        SUM(CASE WHEN role = 'parent' THEN 1 ELSE 0 END) AS parents,
@@ -57,13 +69,16 @@ admin.get('/stats', async (c) => {
   const dayAgo = new Date(now.getTime() - 86400000).toISOString()
   const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString()
   const monthAgo = new Date(now.getTime() - 30 * 86400000).toISOString()
-  const active = await c.env.DB.prepare(
+  // WHERE 下限与 CASE 条件等价：30 天前的会话对 dau/wau/mau 贡献都是 0，
+  // 加下限后走 idx_session_start_user 只读近 30 天，不再扫全部会话。
+  const active = await env.DB.prepare(
     `SELECT
        COUNT(DISTINCT CASE WHEN ps.start_time >= ? THEN ps.user_id END) AS dau,
        COUNT(DISTINCT CASE WHEN ps.start_time >= ? THEN ps.user_id END) AS wau,
        COUNT(DISTINCT CASE WHEN ps.start_time >= ? THEN ps.user_id END) AS mau
-     FROM practice_session ps`,
-  ).bind(dayAgo, weekAgo, monthAgo).first<{ dau: number; wau: number; mau: number }>()
+     FROM practice_session ps
+     WHERE ps.start_time >= ?`,
+  ).bind(dayAgo, weekAgo, monthAgo, monthAgo).first<{ dau: number; wau: number; mau: number }>()
 
   const today = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -73,7 +88,7 @@ admin.get('/stats', async (c) => {
   // 中国日 00:00 = UTC 前一日 16:00，区间左闭右开，与 date() 语义等价。
   const dayStartUtc = new Date(`${today}T00:00:00+08:00`).toISOString()
   const dayEndUtc = new Date(new Date(`${today}T00:00:00+08:00`).getTime() + 86400000).toISOString()
-  const practice = await c.env.DB.prepare(
+  const practice = await env.DB.prepare(
     `SELECT
        (SELECT COUNT(*) FROM practice_session ps WHERE ps.start_time >= ? AND ps.start_time < ?) AS today_sessions,
        (SELECT COUNT(*) FROM practice_record pr WHERE pr.answered_at >= ? AND pr.answered_at < ?) AS today_answers,
@@ -87,7 +102,7 @@ admin.get('/stats', async (c) => {
     review_answers: number
   }>()
 
-  const coverage = await c.env.DB.prepare(
+  const coverage = await env.DB.prepare(
     `SELECT
        (SELECT COUNT(*) FROM word) AS total_words,
        (SELECT COUNT(*) FROM word WHERE has_image = 1) AS with_image,
@@ -107,6 +122,15 @@ admin.get('/stats', async (c) => {
     rules: number
     pending_events: number
   }>()
+
+  return { users, active, practice, coverage }
+}
+
+admin.get('/stats', async (c) => {
+  if (!statsCache || Date.now() - statsCache.at >= STATS_CACHE_TTL_MS) {
+    statsCache = { at: Date.now(), counts: await computeAdminCounts(c.env) }
+  }
+  const { users, active, practice, coverage } = statsCache.counts
 
   const { results: recent } = await c.env.DB.prepare(
     `SELECT e.*, u.nickname AS student_name
@@ -523,10 +547,24 @@ admin.get('/words', async (c) => {
     values.push(enabled === 'true' ? 1 : 0)
   }
   const where = conditions.join(' AND ')
-  const total = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM word w WHERE ${where}`,
-  ).bind(...values).first<{ total: number }>()
+  // 总数 COUNT 无筛选时要扫全部词库（2251 行），翻页每页都付一遍。
+  // 按筛选条件内存缓存 5 分钟；单词增删改时主动失效本 isolate 的缓存，
+  // 其他 isolate 最多旧 5 分钟（只影响分页总数显示，不影响列表内容）。
+  const countKey = `${where}|${values.join('|')}`
+  const cachedCount = wordCountCache.get(countKey)
+  let totalValue: number
+  if (cachedCount && Date.now() - cachedCount.at < WORD_COUNT_CACHE_TTL_MS) {
+    totalValue = cachedCount.total
+  } else {
+    const total = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS total FROM word w WHERE ${where}`,
+    ).bind(...values).first<{ total: number }>()
+    totalValue = total?.total || 0
+    wordCountCache.set(countKey, { at: Date.now(), total: totalValue })
+  }
   // 搜索已是完全匹配，无需再把精确拼写顶到前面。
+  // ORDER BY 走 idx_word_updated_spelling（迁移 0024），只读当页行，
+  // 不再全表扫 + 排序。
   const orderBy = 'w.updated_at DESC, w.spelling'
   const { results } = await c.env.DB.prepare(
     `SELECT ${ADMIN_WORD_COLUMNS} FROM word w WHERE ${where}
@@ -535,7 +573,7 @@ admin.get('/words', async (c) => {
   ).bind(...values, limit, (page - 1) * limit).all<AdminWordRow>()
   return c.json({
     data: (results || []).map(mapAdminWord),
-    total: total?.total || 0,
+    total: totalValue,
     page,
     limit,
   })
@@ -615,6 +653,7 @@ admin.post('/words', async (c) => {
     JSON.stringify(examples),
     JSON.stringify(collocations),
   ).run()
+  wordCountCache.clear()
   return c.json({ id, aiFilled: body.autoFill }, 201)
 })
 
@@ -646,6 +685,7 @@ admin.patch('/words/:id', async (c) => {
   updates.push('updated_at = ?')
   values.push(nowIso(), c.req.param('id'))
   await c.env.DB.prepare(`UPDATE word SET ${updates.join(', ')} WHERE id = ?`).bind(...values).run()
+  wordCountCache.clear()
   return c.json({ ok: true })
 })
 
@@ -657,9 +697,11 @@ admin.delete('/words/:id', async (c) => {
     await c.env.DB.prepare(
       'UPDATE word SET enabled = 0, updated_at = ? WHERE id = ?',
     ).bind(nowIso(), c.req.param('id')).run()
+    wordCountCache.clear()
     return c.json({ ok: true, disabled: true })
   }
   await c.env.DB.prepare('DELETE FROM word WHERE id = ?').bind(c.req.param('id')).run()
+  wordCountCache.clear()
   return c.json({ ok: true })
 })
 
@@ -730,6 +772,7 @@ admin.post('/words/import', async (c) => {
     }
   }
 
+  wordCountCache.clear()
   return c.json({ imported, linked, errors })
 })
 

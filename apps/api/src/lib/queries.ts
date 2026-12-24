@@ -2,7 +2,7 @@ import type { Unit, UnitWordMastery, Word } from '@english-study/shared'
 import type { Env, MasteryRow, WordRow } from '../types'
 import { availableCoreTypes, getCore3MasteredWordIds } from './coreMastery'
 import { mapWord, mapMastery } from './mappers'
-import { bool, cnDayUtcRange, safeJson } from './utils'
+import { bool, safeJson } from './utils'
 
 export interface JoinedWordRow extends WordRow {
   unit_id: string | null
@@ -560,21 +560,15 @@ export async function getCalendar(env: Env, userId: string, days = 30) {
     month: '2-digit',
     day: '2-digit',
   }).format(start)
-  // 起始中国日 00:00 对应的 UTC 时刻：用范围比较替代 date() >= ?。
-  // practice_record 已冗余 user_id（迁移 0023），按 (user_id, answered_at)
-  // 覆盖索引只扫自己的记录，不再扫全站窗口记录回查 session 过滤。
-  // SELECT/GROUP BY 里的 date() 只对范围内行计算，分组语义不变。
-  const [startUtc] = cnDayUtcRange(startKey)
+  // 读按天汇总表 practice_daily（迁移 0024，答题时同批 upsert 维护）：
+  // 只读窗口天数行，不再扫窗口内全部答题记录。day 是中国日，与旧
+  // date(answered_at, '+8 hours') 分组口径一致。
   const { results } = await env.DB.prepare(
-    `SELECT date(pr.answered_at, '+8 hours') AS day,
-       COUNT(*) AS answered,
-       COALESCE(SUM(pr.is_correct), 0) AS correct,
-       COALESCE(SUM(pr.duration), 0) AS duration_ms
-     FROM practice_record pr
-     WHERE pr.user_id = ? AND pr.answered_at >= ?
-     GROUP BY day
+    `SELECT day, answered, correct, duration_ms
+     FROM practice_daily
+     WHERE user_id = ? AND day >= ?
      ORDER BY day`,
-  ).bind(userId, startUtc).all<{
+  ).bind(userId, startKey).all<{
     day: string
     answered: number
     correct: number

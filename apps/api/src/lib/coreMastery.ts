@@ -151,12 +151,16 @@ async function loadTypeRows(
     }
   }
   // 只取核心三项的分题型行：听力/看图/听词选音不参与掌握判定，不读。
-  if (wordIds === undefined) {
+  // 两条路径都走覆盖索引（迁移 0024）index-only：词表小时按词 IN 分批
+  // 探查；词表大（>180 个词、要分 3 批以上）时改为按用户+核心题型
+  // 一次取回再 JS 过滤，省掉逐词探查的索引行。结果集合一致。
+  if (wordIds === undefined || new Set(wordIds).size > IN_CHUNK * 2) {
+    const wanted = wordIds === undefined ? null : new Set(wordIds)
     const { results } = await env.DB.prepare(
       `SELECT word_id, question_type, strength FROM word_type_mastery
        WHERE user_id = ? AND question_type IN ('definition_choice', 'letter_fill', 'sentence_fill')`,
     ).bind(userId).all<TypeMasteryRow>()
-    collect(results || [])
+    collect((results || []).filter((row) => !wanted || wanted.has(row.word_id)))
     return strengths
   }
   for (const chunk of chunkIds(wordIds)) {

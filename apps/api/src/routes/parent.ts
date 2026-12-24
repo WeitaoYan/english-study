@@ -70,11 +70,26 @@ async function periodStats(
   studentId: string,
   range: { today?: string; since?: string },
 ) {
-  // 中国日 D 对应 UTC 区间 [D-1 16:00:00Z, D 16:00:00Z)：用范围比较替代
-  // date(answered_at, '+8 hours') = ?，否则函数包住列、索引失效。
-  // practice_record 已冗余 user_id（迁移 0023），按 (user_id, answered_at)
-  // 覆盖索引只扫该孩子窗口内记录，不再扫全站记录回查 session 过滤。
-  // active_days 仍在 SELECT 里按中国日去重，语义不变。
+  // 答题数/答对/时长/活跃天数读按天汇总表 practice_daily（迁移 0024）：
+  // 只读窗口天数行。调用方契约：today 是中国日，since 须为中国日
+  // 00:00 对应的时刻（现调用方传 startOfCNWeek），这样按 day 过滤
+  // 与旧按 answered_at 区间过滤等价。词数去重汇总表算不了，仍查
+  // 窗口内记录（走 (user_id, answered_at) 覆盖索引，只读自己的）。
+  const startDay = range.today || dateKeyInCN(new Date(range.since || nowIso()))
+  const endDay = range.today || null
+  const daily = await env.DB.prepare(
+    `SELECT COALESCE(SUM(answered), 0) AS answered,
+       COALESCE(SUM(correct), 0) AS correct,
+       COALESCE(SUM(duration_ms), 0) AS duration_ms,
+       COUNT(*) AS active_days
+     FROM practice_daily
+     WHERE user_id = ? AND day >= ?${endDay ? ' AND day <= ?' : ''}`,
+  ).bind(...(endDay ? [studentId, startDay, endDay] : [studentId, startDay])).first<{
+    answered: number
+    correct: number
+    duration_ms: number
+    active_days: number
+  }>()
   let where: string
   let values: string[]
   if (range.today) {
@@ -85,21 +100,18 @@ async function periodStats(
     where = `pr.answered_at >= ?`
     values = [range.since || nowIso()]
   }
-  const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS answered,
-       COALESCE(SUM(pr.is_correct), 0) AS correct,
-       COUNT(DISTINCT pr.word_id) AS words,
-       COALESCE(SUM(pr.duration), 0) AS duration_ms,
-       COUNT(DISTINCT date(pr.answered_at, '+8 hours')) AS active_days
+  const wordsRow = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT pr.word_id) AS words
      FROM practice_record pr
      WHERE pr.user_id = ? AND ${where}`,
-  ).bind(studentId, ...values).first<{
-    answered: number
-    correct: number
-    words: number
-    duration_ms: number
-    active_days: number
-  }>()
+  ).bind(studentId, ...values).first<{ words: number }>()
+  const row = {
+    answered: daily?.answered || 0,
+    correct: daily?.correct || 0,
+    words: wordsRow?.words || 0,
+    duration_ms: daily?.duration_ms || 0,
+    active_days: daily?.active_days || 0,
+  }
   return {
     answered: row?.answered || 0,
     correct: row?.correct || 0,

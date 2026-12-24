@@ -47,17 +47,19 @@ async function evaluateRule(
   if (rule.trigger_type === 'streak_days') {
     const targetDays = Number(params.days ?? 7)
     // 只查最近足够判定的天数（连续天数最多数到 targetDays 就够）。
-    // practice_record 已冗余 user_id（迁移 0023），按 (user_id, answered_at)
-    // 覆盖索引只扫自己的记录，不再扫全站窗口记录回查 session 过滤。
+    // 读按天汇总表 practice_daily（迁移 0024）：只读天数行，不再扫
+    // 121 天内全部答题记录做 DISTINCT。边界日口径：汇总表按中国日
+    // 整天计，旧查询按 lookback 时刻截断，边界那天若只有截断时刻
+    // 之前的答题，旧口径不算、新口径算；但 lookback 比 targetDays
+    // 至少多 2 天（且至少 121 天），边界日差异不可能翻转 met 判定。
     const lookbackDays = Math.max(121, targetDays + 2)
-    const since = new Date(Date.now() - lookbackDays * 86400000).toISOString()
+    const sinceDay = dateKeyInCN(new Date(Date.now() - lookbackDays * 86400000))
     const { results } = await env.DB.prepare(
-      `SELECT DISTINCT date(pr.answered_at, '+8 hours') AS day
-       FROM practice_record pr
-       WHERE pr.user_id = ? AND pr.answered_at >= ?
+      `SELECT day FROM practice_daily
+       WHERE user_id = ? AND day >= ?
        ORDER BY day DESC
        LIMIT ?`,
-    ).bind(studentId, since, lookbackDays).all<{ day: string }>()
+    ).bind(studentId, sinceDay, lookbackDays).all<{ day: string }>()
     const days = new Set((results || []).map((row) => row.day))
     let streak = 0
     const cursor = new Date(`${today}T00:00:00Z`)

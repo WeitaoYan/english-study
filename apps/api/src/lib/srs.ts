@@ -46,7 +46,21 @@ export function computeMastery(
 
   const isWeak = (window.length >= 3 && accuracy < 0.5) || consecutiveWrong >= 2
   const interval = INTERVAL_DAYS[strength] ?? 1
-  const next = new Date(now.getTime() + interval * 86400000)
+  let next = new Date(now.getTime() + interval * 86400000)
+  if (!isCorrect) {
+    // 答错次日必复习（2026-12-25 用户定）：强度高的词错一次扣 2 后间隔
+    // 仍有 3–7 天，错题隔一周才重现纠错效果差。把下次复习封顶到
+    // 中国日期次日 0 点，强度照常扣，答对后再按强度间隔往后排。
+    const chinaNow = new Date(now.getTime() + 8 * 3600000)
+    const nextChinaMidnightUtc = Date.UTC(
+      chinaNow.getUTCFullYear(),
+      chinaNow.getUTCMonth(),
+      chinaNow.getUTCDate() + 1,
+    ) - 8 * 3600000
+    if (next.getTime() > nextChinaMidnightUtc) {
+      next = new Date(nextChinaMidnightUtc)
+    }
+  }
 
   return {
     strength,

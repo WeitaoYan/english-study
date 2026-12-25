@@ -55,13 +55,14 @@ onMounted(load)
       description="到期词和薄弱词会优先进入队列。复习完成后，系统会按记忆强度安排下一次时间。"
     >
       <template #actions>
+        <!-- 到期队列为空也要给入口：后端开局会用核心题型没过关的词补满。 -->
         <NuxtLink
-          v-if="data?.words.length && data.remainingToday > 0"
+          v-if="data && data.remainingToday > 0"
           to="/student/practice?mode=review"
           class="btn-primary"
         >
           <RotateCcw :size="16" />
-          一键复习今日全部
+          {{ data.words.length ? '一键复习今日全部' : '开始复习' }}
         </NuxtLink>
         <span v-else-if="data && data.remainingToday === 0" class="text-xs text-muted">今日复习已完成，明天再来</span>
       </template>
@@ -162,14 +163,20 @@ onMounted(load)
       <EmptyState
         v-else
         title="今天没有到期单词"
-        description="可以继续学习课本中的新单元。到期词会在之后自动出现。"
+        description="点「开始复习」会练核心题型还没过关的词（释义、补全字母、句子填空）。到期词会在之后自动出现。"
       >
         <template #icon><RefreshCw :size="18" /></template>
         <template #action>
-          <NuxtLink to="/student" class="btn-primary">
-            <BookOpen :size="15" />
-            去选课本
-          </NuxtLink>
+          <div class="flex flex-wrap justify-center gap-2">
+            <NuxtLink v-if="data.remainingToday > 0" to="/student/practice?mode=review" class="btn-primary">
+              <RotateCcw :size="15" />
+              开始复习
+            </NuxtLink>
+            <NuxtLink to="/student" class="btn-secondary">
+              <BookOpen :size="15" />
+              去选课本
+            </NuxtLink>
+          </div>
         </template>
       </EmptyState>
     </template>

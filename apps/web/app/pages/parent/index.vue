@@ -189,6 +189,7 @@ onMounted(load)
             提前续费从原到期时间往后叠加，不吃亏。
           </template>
           <NuxtLink to="/parent/invite" class="font-medium text-forest underline-offset-2 hover:underline">邀请朋友注册</NuxtLink>成功还能得一个月会员。
+          公测期间免费使用，会员到期直接联系管理员即可免费开通。
         </p>
       </div>
       <button class="btn-primary btn-sm shrink-0" @click="redeemOpen = true">

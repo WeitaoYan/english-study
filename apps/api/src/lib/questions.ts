@@ -274,6 +274,16 @@ function sentenceWithBlank(word: Word): string | null {
   return null
 }
 
+/** 首字母大写（其余原样）：句首空位的选项与正确答案统一用这个形式。 */
+export function capitalizeFirst(value: string): string {
+  return value ? value[0]!.toUpperCase() + value.slice(1) : value
+}
+
+/** 句子填空的空是否在句首（允许前面有引号/括号）。 */
+export function blankAtSentenceStart(stem: string | null | undefined): boolean {
+  return !!stem && /^[\s"'“”‘’(\[]*_{3,}/.test(stem)
+}
+
 function explanationFor(word: Word): string {
   const bits: string[] = [`${word.spelling} ${word.phonetic || ''} ${word.pos || ''}`.trim(), word.chineseDef]
   if (word.examples[0]) bits.push(`例句：${word.examples[0].en}${word.examples[0].zh ? `（${word.examples[0].zh}）` : ''}`)
@@ -319,9 +329,19 @@ export function buildQuestions(
     } else if (type === 'sentence_fill') {
       const sentence = sentenceWithBlank(word)
       if (sentence) {
-        prompt = '读句子，填写缺少的单词'
+        prompt = '读句子，选择缺少的单词'
         stem = sentence
         hint = word.chineseDef
+        // 严格大小写（2026-12-26 定）：空在句首时四个选项首字母统一大写，
+        // 正确答案也是首字母大写形式（判题端按空位位置同样推导）；
+        // 空在句中时选项保持词条原样（专有名词大写、普通词小写）。
+        const atStart = blankAtSentenceStart(sentence)
+        const display = (value: string) => (atStart ? capitalizeFirst(value) : value)
+        options = pickOptions(
+          display(word.spelling),
+          word.pos,
+          optionPool(word, allWords, 'sentence_fill').map((item) => ({ ...item, value: display(item.value) })),
+        )
       } else {
         type = 'letter_fill'
         prompt = '在空里填上缺少的字母'
@@ -422,7 +442,7 @@ export interface ManualQuestion {
 const TYPE_PROMPTS: Record<QuestionType, string> = {
   definition_choice: '根据中文释义，选择对应的英文单词',
   letter_fill: '在空里填上缺少的字母',
-  sentence_fill: '读句子，填写缺少的单词',
+  sentence_fill: '读句子，选择缺少的单词',
   image_choice: '看图，选择对应的英文单词',
   audio_choice: '听发音，选择对应的英文单词',
   pronunciation_choice: '听四个发音，选出正确读音',
@@ -445,10 +465,17 @@ export function applyManualQuestion(
 
   let options: string[] | null = null
   if (manual.options.length) {
-    const hasAnswer = manual.options.some(
-      (option) => option.trim().toLowerCase() === manual.correctAnswer.trim().toLowerCase(),
-    )
-    options = hasAnswer ? [...manual.options] : [...manual.options, manual.correctAnswer]
+    // 严格大小写：选项与正确答案必须大小写完全一致才算有答案；
+    // 只差大小写的选项替换成正确答案原样，避免高亮/判题对不上。
+    // 句子填空空在句首时，选项首字母统一大写（判题端同样推导正确答案）。
+    const atStart = type === 'sentence_fill' && blankAtSentenceStart(manual.stem)
+    const display = (value: string) => (atStart ? capitalizeFirst(value.trim()) : value.trim())
+    const correctDisplay = display(manual.correctAnswer)
+    options = manual.options.map((option) => {
+      const shown = display(option)
+      return shown.toLowerCase() === correctDisplay.toLowerCase() ? correctDisplay : shown
+    })
+    if (!options.includes(correctDisplay)) options = [...options, correctDisplay]
   }
 
   return {

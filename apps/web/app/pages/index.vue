@@ -5,6 +5,7 @@ import {
   Check,
   Crown,
   ListChecks,
+  Megaphone,
   RefreshCw,
   ShieldCheck,
   Target,
@@ -52,7 +53,7 @@ const highlights = [
 ]
 
 const steps = [
-  { no: '01', title: '家长凭邀请码注册', text: '本站为邀请制，没有邀请码可以找已注册家长要一个；拿到后用邮箱注册，一个账号管家里的孩子。' },
+  { no: '01', title: '家长凭邀请码注册', text: '公测期邀请制：没有邀请码直接联系管理员免费获取，也可以找已注册家长要；拿到后用邮箱注册，一个账号管家里的孩子。' },
   { no: '02', title: '创建孩子账号', text: '孩子无需邮箱，由家长在自己账号内创建。' },
   { no: '03', title: '切换孩子视角开始练', text: '家长登录后点孩子卡片进入孩子视角，按课本练、按状态复习。' },
 ]
@@ -87,6 +88,19 @@ const membershipIncludes = [
     </header>
 
     <main class="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+      <section class="mt-4 flex items-start gap-3 rounded-2xl border border-gold/40 bg-gold-soft/70 px-5 py-4">
+        <Megaphone :size="20" class="mt-0.5 shrink-0 text-gold" />
+        <div>
+          <p class="text-sm font-semibold text-ink">公测公告：公测期间免费使用</p>
+          <p class="mt-1 text-sm leading-relaxed text-ink-soft">
+            单词簿目前处于公测期，公测期间全部功能免费使用。注册仍需邀请码：
+            没有邀请码、或注册后想开通会员，直接联系管理员即可免费开通，不用付费。
+            公测期间发现题目有误，还可以在家长端「近期答题」里提交纠错，
+            管理员确认后自动发放一个月会员。
+          </p>
+        </div>
+      </section>
+
       <section class="card mt-4 px-6 py-10 text-center sm:px-10 sm:py-14">
         <p class="eyebrow !mb-0">课本同步 · 螺旋记忆</p>
         <h1 class="mx-auto mt-4 max-w-2xl font-display text-4xl leading-[1.2] tracking-tight text-ink sm:text-5xl">
@@ -142,9 +156,11 @@ const membershipIncludes = [
 
       <section class="mt-12">
         <p class="eyebrow">会员与价格</p>
-        <h2 class="page-title mt-2">一个会员，全家孩子都能用。</h2>
+        <h2 class="page-title mt-2">公测期间免费，联系管理员开通。</h2>
         <p class="mt-3 text-sm leading-relaxed text-muted">
-          注册后先有 14 天免费试用，功能完整开放。试用结束再决定要不要续费，
+          现在是公测期，全部功能免费使用：注册后先有 14 天试用，
+          试用到期前直接联系管理员即可免费开通会员，不用付费。
+          下面是正式版的定价，公测结束转正式后才会按这个价格收费；
           提前续费从原到期时间往后叠加，不吃亏。
         </p>
 
@@ -183,10 +199,12 @@ const membershipIncludes = [
             </li>
           </ul>
           <p class="mt-5 border-t border-line/70 pt-4 text-xs leading-relaxed text-muted">
-            本站为邀请制小范围使用：没有邀请码可以找已注册家长要，每位家长都能创建邀请码，
-            朋友注册成功还能得一个月会员奖励。续费可联系管理员转账后拿到兑换码，在家长端自助兑换、立即生效，
-            也可以由管理员直接开通。没有自动续费，不会偷偷扣费；到期不续，孩子只是暂时不能开始新练习，
-            家长仍可查看全部学习报告。
+            公测期邀请制使用：没有邀请码直接联系管理员免费获取，也可以找已注册家长要，
+            每位家长都能创建邀请码，朋友注册成功还能得一个月会员奖励。
+            公测期间开通会员不用付费，联系管理员即可；正式版续费可联系管理员转账后拿到兑换码，
+            在家长端自助兑换、立即生效，也可以由管理员直接开通。没有自动续费，不会偷偷扣费；
+            到期不续，孩子只是暂时不能开始新练习，家长仍可查看全部学习报告。
+            发现题目有误，在家长端「近期答题」提交纠错，管理员确认后自动发放一个月会员。
           </p>
         </div>
       </section>

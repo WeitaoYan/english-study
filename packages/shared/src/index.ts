@@ -308,6 +308,8 @@ export interface PracticeSessionPayload {
 export interface AnswerResult {
   isCorrect: boolean
   correctAnswer: string
+  /** 答错且只是大小写不同（严格大小写判题，2026-12-26 定）。 */
+  caseOnlyWrong?: boolean
   explanation: string
   // 本地先判时 mastery 为 null（解析与记忆强度等服务端后台确认后补齐）。
   mastery: Mastery | null
@@ -512,6 +514,8 @@ export interface RecentAnswer {
   /** 听词选音：正确答案那段录音属于哪个词 */
   correctAnswerWord: string | null
   isCorrect: boolean
+  /** 这条记录的题目纠错报告状态；未提交为 null。 */
+  errorReportStatus: QuestionErrorReportStatus | null
   word: {
     id: string
     spelling: string
@@ -524,6 +528,30 @@ export interface RecentAnswer {
 
 export interface RecentAnswersResponse {
   answers: RecentAnswer[]
+}
+
+// 题目纠错：家长对孩子一条答题记录提交题目错误，管理员确认后
+// 给报告人家庭自动发放一个月会员（2026-12-26 定）。
+export type QuestionErrorReportStatus = 'pending' | 'confirmed' | 'rejected'
+
+export interface QuestionErrorReport {
+  id: string
+  recordId: string
+  studentUserId: string
+  studentNickname: string | null
+  reporterNickname: string | null
+  reporterEmail: string | null
+  wordId: string
+  spelling: string | null
+  questionType: QuestionType
+  typeLabel: string
+  prompt: string | null
+  correctAnswer: string
+  userAnswer: string
+  note: string | null
+  status: QuestionErrorReportStatus
+  reviewedAt: string | null
+  createdAt: string
 }
 
 export interface IncentiveRule {

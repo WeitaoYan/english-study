@@ -1022,10 +1022,12 @@ parent.get('/children/:id/recent-answers', async (c) => {
        w.id AS word_id, w.spelling, w.chinese_def, w.phonetic,
        (SELECT wi.image_url FROM word_image wi WHERE wi.word_id = w.id AND wi.status = 'approved' ORDER BY wi.created_at DESC LIMIT 1) AS image_url,
        (SELECT wa.audio_url FROM word_audio wa WHERE wa.word_id = w.id AND wa.status = 'approved' ORDER BY wa.created_at DESC LIMIT 1) AS audio_url,
-       ps.mode AS session_mode
+       ps.mode AS session_mode,
+       qer.status AS error_report_status
      FROM practice_record pr
      JOIN practice_session ps ON ps.id = pr.session_id
      JOIN word w ON w.id = pr.word_id
+     LEFT JOIN question_error_report qer ON qer.record_id = pr.id
      WHERE pr.user_id = ?${onlyWrong ? ' AND pr.is_correct = 0' : ''}
      ORDER BY pr.answered_at DESC
      LIMIT ?`,
@@ -1044,6 +1046,7 @@ parent.get('/children/:id/recent-answers', async (c) => {
     image_url: string | null
     audio_url: string | null
     session_mode: string
+    error_report_status: 'pending' | 'confirmed' | 'rejected' | null
   }>()
 
   // 听词选音的答案存的是录音地址（…/api/audio/<wordId>），解析出它属于哪个词，
@@ -1087,6 +1090,7 @@ parent.get('/children/:id/recent-answers', async (c) => {
     userAnswerWord: row.question_type === 'pronunciation_choice' ? audioWordOf(row.user_answer) : null,
     correctAnswerWord: row.question_type === 'pronunciation_choice' ? audioWordOf(row.correct_answer) : null,
     isCorrect: Boolean(row.is_correct),
+    errorReportStatus: row.error_report_status,
     word: {
       id: row.word_id,
       spelling: row.spelling,
@@ -1097,6 +1101,94 @@ parent.get('/children/:id/recent-answers', async (c) => {
     },
   }))
   return c.json({ answers })
+})
+
+// 题目纠错提交（2026-12-26 定）：家长对孩子一条答题记录提交题目错误，
+// 管理员审核确认后给报告人家庭自动发放一个月会员。只能提交自己孩子的
+// 记录；同一条记录只能提交一次（record_id 唯一约束 + 提交时查重），
+// 防重复刷奖励。题目内容快照存报告表，原题后来被改不影响审核。
+parent.post('/children/:id/recent-answers/:recordId/error-report', async (c) => {
+  const user = c.get('user')
+  const child = await getChild(c.env, user.id, c.req.param('id'))
+  if (!child) return c.json({ error: '未找到已绑定的孩子' }, 404)
+  const body = await parseBody(c, z.object({
+    note: z.string().trim().max(500).optional(),
+  }))
+  const record = await c.env.DB.prepare(
+    `SELECT id, word_id, question_type, prompt, correct_answer, user_answer
+     FROM practice_record WHERE id = ? AND user_id = ?`,
+  ).bind(c.req.param('recordId'), child.student_user_id).first<{
+    id: string
+    word_id: string
+    question_type: string
+    prompt: string | null
+    correct_answer: string
+    user_answer: string
+  }>()
+  if (!record) return c.json({ error: '答题记录不存在' }, 404)
+  const existing = await c.env.DB.prepare(
+    'SELECT id, status FROM question_error_report WHERE record_id = ?',
+  ).bind(record.id).first<{ id: string; status: string }>()
+  if (existing) {
+    return c.json({ error: '这道题已经提交过纠错了', status: existing.status }, 409)
+  }
+  const id = uuid('qer')
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO question_error_report
+        (id, reporter_user_id, student_user_id, record_id, word_id, question_type,
+         prompt, correct_answer, user_answer, note, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    ).bind(
+      id, user.id, child.student_user_id, record.id, record.word_id, record.question_type,
+      record.prompt, record.correct_answer, record.user_answer, body.note || null, nowIso(),
+    ).run()
+  } catch {
+    // 并发重复提交撞 record_id 唯一约束：按已提交处理。
+    const raced = await c.env.DB.prepare(
+      'SELECT status FROM question_error_report WHERE record_id = ?',
+    ).bind(record.id).first<{ status: string }>()
+    if (raced) return c.json({ error: '这道题已经提交过纠错了', status: raced.status }, 409)
+    throw new Error('纠错提交失败')
+  }
+  return c.json({ id, status: 'pending' })
+})
+
+// 家长自己提交的纠错列表与状态（最近答题里已能看单条状态，这里给全量）。
+parent.get('/error-reports', async (c) => {
+  const user = c.get('user')
+  const { results } = await c.env.DB.prepare(
+    `SELECT qer.id, qer.record_id, qer.student_user_id, qer.word_id, qer.question_type,
+       qer.prompt, qer.correct_answer, qer.user_answer, qer.note, qer.status,
+       qer.reviewed_at, qer.created_at, w.spelling, su.nickname AS student_nickname
+     FROM question_error_report qer
+     LEFT JOIN word w ON w.id = qer.word_id
+     LEFT JOIN user su ON su.id = qer.student_user_id
+     WHERE qer.reporter_user_id = ?
+     ORDER BY qer.created_at DESC
+     LIMIT 100`,
+  ).bind(user.id).all<Record<string, unknown>>()
+  return c.json({
+    data: (results || []).map((row) => ({
+      id: row.id,
+      recordId: row.record_id,
+      studentUserId: row.student_user_id,
+      studentNickname: row.student_nickname,
+      reporterNickname: null,
+      reporterEmail: null,
+      wordId: row.word_id,
+      spelling: row.spelling,
+      questionType: row.question_type,
+      typeLabel: QUESTION_TYPE_LABELS[row.question_type as QuestionType] || row.question_type,
+      prompt: row.prompt,
+      correctAnswer: row.correct_answer,
+      userAnswer: row.user_answer,
+      note: row.note,
+      status: row.status,
+      reviewedAt: row.reviewed_at,
+      createdAt: row.created_at,
+    })),
+  })
 })
 
 const incentiveSchema = z.object({

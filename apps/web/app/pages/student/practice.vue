@@ -33,6 +33,7 @@ const emptyMessage = ref('')
 const index = ref(0)
 const inputAnswer = ref('')
 const selected = ref('')
+const submittedAnswer = ref('')
 // 错词重练：题目队列是下标数组；答对的词出队，答错的词排到队尾再出现，
 // 每个词一局里最多答 3 次（第 3 次答错也出队，进总结里的“需要再看”）。
 const mistakeQueue = ref<number[]>([])
@@ -134,7 +135,8 @@ function focusBlank(i: number) {
 }
 function onFillInput(blankIndex: number, event: Event) {
   const el = event.target as HTMLInputElement
-  const letter = el.value.replace(/[^a-zA-Z]/g, '').slice(-1).toLowerCase()
+  // 严格大小写：空里该大写必须打大写，输入原样保留不转小写。
+  const letter = el.value.replace(/[^a-zA-Z]/g, '').slice(-1)
   fillLetters.value[blankIndex] = letter
   el.value = letter
   if (letter) focusBlank(blankIndex + 1)
@@ -158,7 +160,7 @@ function onFillKeydown(blankIndex: number, event: KeyboardEvent) {
   }
 }
 function onFillPaste(event: ClipboardEvent) {
-  const text = event.clipboardData?.getData('text').replace(/[^a-zA-Z]/g, '').toLowerCase()
+  const text = event.clipboardData?.getData('text').replace(/[^a-zA-Z]/g, '')
   if (!text) return
   event.preventDefault()
   const target = event.target as HTMLInputElement
@@ -236,8 +238,14 @@ function pronunciationOptionClass(option: string) {
   return 'border-line-strong bg-white hover:border-forest/35 hover:bg-forest-soft/40'
 }
 
+// 严格大小写（2026-12-26 定）：只归一空白，与后端判题一致，
+// 选项高亮/本地判题都大小写敏感。
 function normalize(value: string) {
-  return value.trim().toLowerCase().replace(/\s+/g, ' ')
+  return value.trim().replace(/\s+/g, ' ')
+}
+
+function capitalizeFirst(value: string) {
+  return value ? value[0]!.toUpperCase() + value.slice(1) : value
 }
 
 function optionClass(option: string) {
@@ -306,12 +314,21 @@ async function start() {
 // 本地先判：只有答案就是拼写本身的题型才能判，且人工题除外
 // （人工题的正确答案只在服务端，搭配题的正确短语也不在下发字段里）。
 // 这 5 种题的答案本来就随题目下发（wordSpelling），本地判不新增泄题面。
-function localVerdict(value: string): { isCorrect: boolean; correctAnswer: string } | null {
+function localVerdict(value: string): { isCorrect: boolean; correctAnswer: string; caseOnlyWrong: boolean } | null {
   const question = current.value
   if (!question || question.questionId) return null
   if (!['definition_choice', 'letter_fill', 'sentence_fill', 'image_choice', 'audio_choice'].includes(question.type)) return null
   if (!question.wordSpelling) return null
-  return { isCorrect: normalize(value) === normalize(question.wordSpelling), correctAnswer: question.wordSpelling }
+  // 句子填空空在句首时选项/正确答案首字母大写，与后端同一推导。
+  const expected = question.type === 'sentence_fill' && question.stem && /^[\s"'“”‘’(\[]*_{3,}/.test(question.stem)
+    ? capitalizeFirst(question.wordSpelling)
+    : question.wordSpelling
+  const isCorrect = normalize(value) === normalize(expected)
+  return {
+    isCorrect,
+    correctAnswer: expected,
+    caseOnlyWrong: !isCorrect && normalize(value).toLowerCase() === normalize(expected).toLowerCase(),
+  }
 }
 
 async function submitAnswer(value: string) {
@@ -322,6 +339,7 @@ async function submitAnswer(value: string) {
     return
   }
   const question = current.value
+  submittedAnswer.value = trimmed
   const sessionId = session.value.sessionId
   const questionKey = question.key
   const duration = Math.min(3600000, Date.now() - questionStart.value)
@@ -329,7 +347,7 @@ async function submitAnswer(value: string) {
   if (verdict) {
     // 即时反馈：先判先显示，不等服务端；服务端在后台确认，补齐解析与记忆强度。
     // 服务端仍是最终裁决：若它判得不一样（正常情况下不会发生），修正正确数。
-    result.value = { isCorrect: verdict.isCorrect, correctAnswer: verdict.correctAnswer, explanation: '', mastery: null }
+    result.value = { isCorrect: verdict.isCorrect, correctAnswer: verdict.correctAnswer, caseOnlyWrong: verdict.caseOnlyWrong, explanation: '', mastery: null }
     answeredCount.value += 1
     if (verdict.isCorrect) correctCount.value += 1
     confirmingKey.value = questionKey
@@ -419,6 +437,8 @@ function next() {
     }
     inputAnswer.value = ''
     selected.value = ''
+  submittedAnswer.value = ''
+    submittedAnswer.value = ''
     fillLetters.value = []
     result.value = null
     questionStart.value = Date.now()
@@ -436,6 +456,7 @@ function next() {
   index.value += 1
   inputAnswer.value = ''
   selected.value = ''
+  submittedAnswer.value = ''
   fillLetters.value = []
   result.value = null
   questionStart.value = Date.now()
@@ -780,6 +801,12 @@ onMounted(start)
                   <template v-else>
                     正确答案：<span class="font-mono font-semibold">{{ result.correctAnswer }}</span>
                   </template>
+                </p>
+                <p
+                  v-if="!result.isCorrect && (result.caseOnlyWrong || (submittedAnswer && normalize(submittedAnswer) !== normalize(result.correctAnswer) && normalize(submittedAnswer).toLowerCase() === normalize(result.correctAnswer).toLowerCase()))"
+                  class="mt-1.5 text-xs font-medium text-clay"
+                >
+                  就差大小写：你写的是「{{ submittedAnswer }}」，注意大小写，正确答案是「{{ result.correctAnswer }}」。
                 </p>
                 <p v-if="result.explanation" class="mt-2 text-xs leading-relaxed text-ink-soft">{{ result.explanation }}</p>
                 <p v-if="confirmingKey === current.key" class="mt-2 text-[10px] text-muted">成绩正在同步…</p>

@@ -6,7 +6,7 @@ import { requireAuth, requireRole } from '../lib/auth'
 import { parseBody } from '../lib/http'
 import { computeMastery, masteryToApi } from '../lib/srs'
 import { getCore3MasteredWordIds, getUnpassedCoreTypeMap, type CoreType } from '../lib/coreMastery'
-import { applyManualQuestion, availableTypes, buildQuestions, chooseType, expectedAnswer, explanationForRow, maskWordInPhrase, type ManualQuestion } from '../lib/questions'
+import { applyManualQuestion, availableTypes, blankAtSentenceStart, buildQuestions, capitalizeFirst, chooseType, expectedAnswer, explanationForRow, maskWordInPhrase, type ManualQuestion } from '../lib/questions'
 import { enrichSpecialPractices, getSpecialPracticeForStudent } from '../lib/special'
 import { getTopErrorWords } from '../lib/mistakes'
 import { getStudentMembership } from '../lib/membership'
@@ -38,8 +38,11 @@ import { cnDayUtcRange, dateKeyInCN, nowIso, safeJson, uuid } from '../lib/utils
 const student = new Hono<AppEnv>()
 student.use('*', requireAuth, requireRole('student'))
 
+// 严格大小写判题（2026-12-26 用户定）：只归一空白，大小写完全按
+// 词条/正确答案。chinese、monday、i、Apple（普通词）都算错；
+// 选择题选项本就是原样，同样大小写敏感比。
 function normalizeAnswer(value: string): string {
-  return value.trim().toLowerCase().replace(/\s+/g, ' ')
+  return value.trim().replace(/\s+/g, ' ')
 }
 
 const sessionSchema = z.object({
@@ -886,12 +889,27 @@ student.post('/practice/answer', async (c) => {
       explanation = manual.explanation || explanation
     }
   }
+  // 句子填空空在句首时，选项首字母统一大写，正确答案相应为首字母大写
+  // 形式（与出题端同一推导）；空在句中保持词条原样。
+  if (type === 'sentence_fill' && blankAtSentenceStart(planned.stem)) {
+    correctAnswer = capitalizeFirst(correctAnswer.trim())
+  }
   // 搭配题判分兼容两种提交：完整短语（现行模板置换后的选项就是完整短语），
   // 以及挖空形式（上一版挖空方案产生的会话仍在有效期内，照样判对）。
+  // 两种都大小写敏感（短语里专有名词如 play Chinese chess 的 Chinese 必须大写）。
   // 返回给前端的 correctAnswer 仍是完整短语，便于答错时学习。
+  const maskedCollocation = type === 'collocation_choice'
+    ? maskWordInPhrase(correctAnswer, planned.wordSpelling)
+    : null
   const isCorrect = normalizeAnswer(body.answer) === normalizeAnswer(correctAnswer)
-    || (type === 'collocation_choice'
-      && normalizeAnswer(body.answer) === normalizeAnswer(maskWordInPhrase(correctAnswer, planned.wordSpelling)))
+    || (maskedCollocation !== null
+      && normalizeAnswer(body.answer) === normalizeAnswer(maskedCollocation))
+  // 答错且只是大小写不同：前端点明大小写问题。
+  const caseOnlyWrong = !isCorrect && (
+    normalizeAnswer(body.answer).toLowerCase() === normalizeAnswer(correctAnswer).toLowerCase()
+    || (maskedCollocation !== null
+      && normalizeAnswer(body.answer).toLowerCase() === normalizeAnswer(maskedCollocation).toLowerCase())
+  )
   const now = new Date()
   const existing = await c.env.DB.prepare(
     'SELECT * FROM word_mastery WHERE user_id = ? AND word_id = ?',
@@ -1052,6 +1070,7 @@ student.post('/practice/answer', async (c) => {
   return c.json({
     isCorrect,
     correctAnswer,
+    caseOnlyWrong,
     explanation,
     mastery: masteryToApi(update),
   })

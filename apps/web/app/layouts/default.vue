@@ -7,6 +7,7 @@ import {
   Calculator,
   ChevronRight,
   Crown,
+  Flag,
   Gift,
   GraduationCap,
   Image as ImageIcon,
@@ -84,6 +85,7 @@ const adminNav: NavItem[] = [
   { label: '图片管理', to: '/admin/images', icon: ImageIcon },
   { label: '音频审核', to: '/admin/audio-review', icon: Volume2 },
   { label: '题库管理', to: '/admin/questions', icon: ListChecks },
+  { label: '题目纠错', to: '/admin/question-reports', icon: Flag },
   { label: '用户与家庭', to: '/admin/users', icon: Users },
   { label: '邀请码', to: '/admin/invite-codes', icon: Ticket },
   { label: '会员管理', to: '/admin/memberships', icon: Crown },
@@ -96,14 +98,14 @@ const navItems = computed(() => {
   return studentNav
 })
 
-// 移动端底部 tab：管理员 10 项平铺太挤，合并成概览 + 内容 + 运营三组，
+// 移动端底部 tab：管理员 11 项平铺太挤，合并成概览 + 内容 + 运营三组，
 // 后两组点开上拉菜单；家长/学生本来就 4 项，不分组。
 const mobileNavItems = computed<NavItem[]>(() => {
   if (auth.user.value?.role !== 'admin') return navItems.value
   return [
     adminNav[0]!,
-    { label: '内容管理', icon: Library, children: adminNav.slice(1, 6) },
-    { label: '用户运营', icon: Users, children: adminNav.slice(6) },
+    { label: '内容管理', icon: Library, children: adminNav.slice(1, 7) },
+    { label: '用户运营', icon: Users, children: adminNav.slice(7) },
   ]
 })
 

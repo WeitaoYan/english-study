@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import type { QuestionType } from '@english-study/shared'
+import { QUESTION_TYPE_LABELS, type QuestionType } from '@english-study/shared'
 import type { AppEnv } from '../types'
 import { hashPassword, requireAuth, requireRole } from '../lib/auth'
 import { parseBody, queryInt } from '../lib/http'
@@ -2041,6 +2041,106 @@ admin.post('/redemption-codes/:id/revoke', async (c) => {
     'UPDATE redemption_code SET revoked_at = ? WHERE id = ? AND used_by_family_id IS NULL AND revoked_at IS NULL',
   ).bind(nowIso(), row.id).run()
   return c.json({ ok: true })
+})
+
+// 题目纠错审核（2026-12-26 定）：家长在近期答题里提交题目错误，
+// 管理员确认后给报告人家庭自动发放一个月会员（+30 天，流水记
+// 「题目纠错奖励」）；驳回只改状态不发奖。confirm/reject 都用
+// 条件 UPDATE status='pending' 原子占用，重复审核不得重复发奖。
+const QUESTION_ERROR_REWARD_DAYS = 30
+
+admin.get('/question-error-reports', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT qer.id, qer.record_id, qer.student_user_id, qer.word_id, qer.question_type,
+       qer.prompt, qer.correct_answer, qer.user_answer, qer.note, qer.status,
+       qer.reviewed_at, qer.created_at, w.spelling,
+       su.nickname AS student_nickname,
+       ru.nickname AS reporter_nickname, ru.email AS reporter_email
+     FROM question_error_report qer
+     LEFT JOIN word w ON w.id = qer.word_id
+     LEFT JOIN user su ON su.id = qer.student_user_id
+     LEFT JOIN user ru ON ru.id = qer.reporter_user_id
+     ORDER BY qer.status = 'pending' DESC, qer.created_at DESC
+     LIMIT 200`,
+  ).all<Record<string, unknown>>()
+  return c.json({
+    data: (results || []).map((row) => ({
+      id: row.id,
+      recordId: row.record_id,
+      studentUserId: row.student_user_id,
+      studentNickname: row.student_nickname,
+      reporterNickname: row.reporter_nickname,
+      reporterEmail: row.reporter_email,
+      wordId: row.word_id,
+      spelling: row.spelling,
+      questionType: row.question_type,
+      typeLabel: QUESTION_TYPE_LABELS[row.question_type as QuestionType] || row.question_type,
+      prompt: row.prompt,
+      correctAnswer: row.correct_answer,
+      userAnswer: row.user_answer,
+      note: row.note,
+      status: row.status,
+      reviewedAt: row.reviewed_at,
+      createdAt: row.created_at,
+    })),
+  })
+})
+
+admin.post('/question-error-reports/:id/confirm', async (c) => {
+  const adminUser = c.get('user')
+  const report = await c.env.DB.prepare(
+    'SELECT id, reporter_user_id, status FROM question_error_report WHERE id = ?',
+  ).bind(c.req.param('id')).first<{ id: string; reporter_user_id: string; status: string }>()
+  if (!report) return c.json({ error: '纠错报告不存在' }, 404)
+  if (report.status !== 'pending') return c.json({ error: '这条纠错已经审核过了', status: report.status }, 409)
+
+  // 先确保报告人家庭存在（注册时已建，兜底补建），奖励才有地方发。
+  let family = await c.env.DB.prepare(
+    'SELECT id, membership_expires_at FROM family WHERE parent_user_id = ? ORDER BY created_at LIMIT 1',
+  ).bind(report.reporter_user_id).first<{ id: string; membership_expires_at: string | null }>()
+  if (!family) {
+    const familyId = uuid('f')
+    await c.env.DB.prepare('INSERT INTO family (id, parent_user_id) VALUES (?, ?)')
+      .bind(familyId, report.reporter_user_id).run()
+    family = { id: familyId, membership_expires_at: null }
+  }
+
+  // 原子占用：只有把 pending 改成 confirmed 的那次请求才发奖。
+  const claimed = await c.env.DB.prepare(
+    `UPDATE question_error_report SET status = 'confirmed', reviewed_by = ?, reviewed_at = ?
+     WHERE id = ? AND status = 'pending'`,
+  ).bind(adminUser.id, nowIso(), report.id).run()
+  if (!claimed.meta.changes) {
+    return c.json({ error: '这条纠错已经审核过了' }, 409)
+  }
+
+  const expiresAt = extendExpiry(family.membership_expires_at, QUESTION_ERROR_REWARD_DAYS)
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE family SET membership_expires_at = ? WHERE id = ?')
+      .bind(expiresAt, family.id),
+    c.env.DB.prepare(
+      `INSERT INTO membership_grant (id, family_id, days, note, granted_by, created_at, expires_at_after)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uuid('mg'), family.id, QUESTION_ERROR_REWARD_DAYS, '题目纠错奖励', adminUser.id, nowIso(), expiresAt),
+  ])
+  return c.json({ ok: true, status: 'confirmed', rewardDays: QUESTION_ERROR_REWARD_DAYS, ...membershipInfo(expiresAt) })
+})
+
+admin.post('/question-error-reports/:id/reject', async (c) => {
+  const adminUser = c.get('user')
+  const report = await c.env.DB.prepare(
+    'SELECT id, status FROM question_error_report WHERE id = ?',
+  ).bind(c.req.param('id')).first<{ id: string; status: string }>()
+  if (!report) return c.json({ error: '纠错报告不存在' }, 404)
+  if (report.status !== 'pending') return c.json({ error: '这条纠错已经审核过了', status: report.status }, 409)
+  const claimed = await c.env.DB.prepare(
+    `UPDATE question_error_report SET status = 'rejected', reviewed_by = ?, reviewed_at = ?
+     WHERE id = ? AND status = 'pending'`,
+  ).bind(adminUser.id, nowIso(), report.id).run()
+  if (!claimed.meta.changes) {
+    return c.json({ error: '这条纠错已经审核过了' }, 409)
+  }
+  return c.json({ ok: true, status: 'rejected' })
 })
 
 export default admin

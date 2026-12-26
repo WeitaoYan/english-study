@@ -8,6 +8,7 @@ import {
   Check,
   Clock3,
   FileText,
+  Flag,
   Gift,
   Info,
   Loader2,
@@ -278,6 +279,40 @@ async function loadRecentAnswers() {
 async function setOnlyWrong(value: boolean) {
   onlyWrong.value = value
   await loadRecentAnswers()
+}
+
+// 题目纠错：对一条答题记录提交题目错误，管理员确认后自动发一个月会员。
+// 每条记录只能提交一次，已提交的显示状态、不再给入口。
+const reportTarget = ref<RecentAnswer | null>(null)
+const reportNote = ref('')
+const reportSubmitting = ref(false)
+
+const ERROR_REPORT_LABELS: Record<string, string> = {
+  pending: '纠错已提交 · 待审核',
+  confirmed: '纠错已确认 · 一个月会员已发',
+  rejected: '纠错已驳回',
+}
+
+function openErrorReport(item: RecentAnswer) {
+  reportTarget.value = item
+  reportNote.value = ''
+}
+
+async function submitErrorReport() {
+  if (!reportTarget.value || reportSubmitting.value) return
+  reportSubmitting.value = true
+  try {
+    await api.post(`/parent/children/${route.params.id}/recent-answers/${reportTarget.value.id}/error-report`, {
+      note: reportNote.value.trim() || undefined,
+    })
+    reportTarget.value.errorReportStatus = 'pending'
+    toast.success('纠错已提交，管理员确认后自动发放一个月会员')
+    reportTarget.value = null
+  } catch (error) {
+    toast.error(errorMessage(error, '提交失败，请稍后再试'))
+  } finally {
+    reportSubmitting.value = false
+  }
 }
 
 function playAudio(url: string | null) {
@@ -810,7 +845,7 @@ onMounted(() => {
           <div>
             <p class="eyebrow">答题明细</p>
             <h2 class="mt-1 section-title">近期答题</h2>
-            <p class="mt-1 text-xs text-muted">最新 20 条答题记录，能看到每道题的题目和答案；错题红色标出。</p>
+            <p class="mt-1 text-xs text-muted">最新 20 条答题记录，能看到每道题的题目和答案；错题红色标出。发现题目本身有误，点「题目有误」提交，管理员确认后自动发放一个月会员。</p>
           </div>
           <div class="flex items-center gap-1.5 rounded-full border border-line bg-white/60 p-1">
             <button
@@ -909,6 +944,21 @@ onMounted(() => {
                 <span class="text-muted">正确答案：</span>
                 <span class="font-medium text-forest">{{ item.correctAnswer }}</span>
               </p>
+            </div>
+            <div class="mt-2.5 flex items-center justify-end border-t border-line/50 pt-2">
+              <span v-if="item.errorReportStatus" class="inline-flex items-center gap-1 text-[11px] font-medium" :class="item.errorReportStatus === 'confirmed' ? 'text-forest' : 'text-muted'">
+                <Flag :size="11" />
+                {{ ERROR_REPORT_LABELS[item.errorReportStatus] }}
+              </span>
+              <button
+                v-else
+                type="button"
+                class="inline-flex items-center gap-1 text-[11px] font-medium text-muted transition hover:text-clay"
+                @click="openErrorReport(item)"
+              >
+                <Flag :size="11" />
+                题目有误
+              </button>
             </div>
           </div>
         </div>
@@ -1029,5 +1079,39 @@ onMounted(() => {
         <NuxtLink to="/parent" class="btn-primary">返回孩子列表</NuxtLink>
       </template>
     </EmptyState>
+
+    <Modal
+      :open="!!reportTarget"
+      title="提交题目纠错"
+      description="如果这道题本身有问题（题面、正确答案或录音图片不对），提交给管理员审核。确认有误后，自动给你的家庭发放一个月会员。"
+      @close="reportTarget = null"
+    >
+      <div v-if="reportTarget" class="space-y-3">
+        <div class="rounded-xl bg-paper/70 px-3.5 py-3 text-xs leading-relaxed">
+          <p class="text-sm font-medium text-ink">{{ reportTarget.word.spelling }} <span class="text-[11px] font-normal text-muted">{{ reportTarget.typeLabel }}</span></p>
+          <p v-if="reportTarget.prompt" class="mt-1">题目：{{ reportTarget.prompt }}</p>
+          <p class="mt-1">系统正确答案：<span class="font-medium text-forest">{{ reportTarget.correctAnswerWord || reportTarget.correctAnswer }}</span></p>
+          <p class="mt-1">孩子答：{{ reportTarget.userAnswerWord || reportTarget.userAnswer }}</p>
+        </div>
+        <div>
+          <label class="label" for="error-report-note">说明（可选）</label>
+          <textarea
+            id="error-report-note"
+            v-model="reportNote"
+            class="input min-h-20"
+            maxlength="500"
+            placeholder="例如：正确答案应该是…，题面里…写错了"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn-ghost btn-sm" @click="reportTarget = null">取消</button>
+        <button class="btn-primary btn-sm" :disabled="reportSubmitting" @click="submitErrorReport">
+          <Loader2 v-if="reportSubmitting" :size="14" class="animate-spin" />
+          提交纠错
+        </button>
+      </template>
+    </Modal>
+
   </div>
 </template>

@@ -274,7 +274,7 @@ function sentenceWithBlank(word: Word): string | null {
   return null
 }
 
-/** 首字母大写（其余原样）：句首空位的选项与正确答案统一用这个形式。 */
+/** 首字母大写（其余原样）：句首空位的正确答案（人工题带选项时选项同）用这个形式。 */
 export function capitalizeFirst(value: string): string {
   return value ? value[0]!.toUpperCase() + value.slice(1) : value
 }
@@ -329,19 +329,14 @@ export function buildQuestions(
     } else if (type === 'sentence_fill') {
       const sentence = sentenceWithBlank(word)
       if (sentence) {
-        prompt = '读句子，选择缺少的单词'
+        // 手打填空（2026-12-26 用户拍板改回，不出选项）：严格大小写，
+        // 空在句首正确答案为首字母大写形式（判题端按空位位置同样推导），
+        // 题面加一句提醒；空在句中按词条原样（专有名词大写、普通词小写）。
+        prompt = blankAtSentenceStart(sentence)
+          ? '读句子，填写缺少的单词（句首字母大写）'
+          : '读句子，填写缺少的单词'
         stem = sentence
         hint = word.chineseDef
-        // 严格大小写（2026-12-26 定）：空在句首时四个选项首字母统一大写，
-        // 正确答案也是首字母大写形式（判题端按空位位置同样推导）；
-        // 空在句中时选项保持词条原样（专有名词大写、普通词小写）。
-        const atStart = blankAtSentenceStart(sentence)
-        const display = (value: string) => (atStart ? capitalizeFirst(value) : value)
-        options = pickOptions(
-          display(word.spelling),
-          word.pos,
-          optionPool(word, allWords, 'sentence_fill').map((item) => ({ ...item, value: display(item.value) })),
-        )
       } else {
         type = 'letter_fill'
         prompt = '在空里填上缺少的字母'
@@ -442,7 +437,7 @@ export interface ManualQuestion {
 const TYPE_PROMPTS: Record<QuestionType, string> = {
   definition_choice: '根据中文释义，选择对应的英文单词',
   letter_fill: '在空里填上缺少的字母',
-  sentence_fill: '读句子，选择缺少的单词',
+  sentence_fill: '读句子，填写缺少的单词',
   image_choice: '看图，选择对应的英文单词',
   audio_choice: '听发音，选择对应的英文单词',
   pronunciation_choice: '听四个发音，选出正确读音',
@@ -483,7 +478,12 @@ export function applyManualQuestion(
     key: `${payload.wordId}:${type}:manual:${manual.id}`,
     type,
     typeLabel: QUESTION_TYPE_LABELS[type],
-    prompt: TYPE_PROMPTS[type],
+    // 人工句子填空：本身带选项保持选择形态；无选项手打，空在句首提醒大写。
+    prompt: type === 'sentence_fill' && options
+      ? '读句子，选择缺少的单词'
+      : type === 'sentence_fill' && blankAtSentenceStart(manual.stem)
+        ? '读句子，填写缺少的单词（句首字母大写）'
+        : TYPE_PROMPTS[type],
     stem: type === 'definition_choice' ? manual.stem || word.chineseDef : manual.stem,
     options,
     imageUrl: type === 'image_choice' ? word.imageUrl : null,

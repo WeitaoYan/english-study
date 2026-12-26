@@ -889,7 +889,7 @@ student.post('/practice/answer', async (c) => {
       explanation = manual.explanation || explanation
     }
   }
-  // 句子填空空在句首时，选项首字母统一大写，正确答案相应为首字母大写
+  // 句子填空（手打）空在句首时，正确答案为首字母大写
   // 形式（与出题端同一推导）；空在句中保持词条原样。
   if (type === 'sentence_fill' && blankAtSentenceStart(planned.stem)) {
     correctAnswer = capitalizeFirst(correctAnswer.trim())

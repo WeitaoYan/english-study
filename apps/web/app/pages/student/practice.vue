@@ -319,7 +319,7 @@ function localVerdict(value: string): { isCorrect: boolean; correctAnswer: strin
   if (!question || question.questionId) return null
   if (!['definition_choice', 'letter_fill', 'sentence_fill', 'image_choice', 'audio_choice'].includes(question.type)) return null
   if (!question.wordSpelling) return null
-  // 句子填空空在句首时选项/正确答案首字母大写，与后端同一推导。
+  // 句子填空（手打）空在句首时正确答案首字母大写，与后端同一推导。
   const expected = question.type === 'sentence_fill' && question.stem && /^[\s"'“”‘’(\[]*_{3,}/.test(question.stem)
     ? capitalizeFirst(question.wordSpelling)
     : question.wordSpelling

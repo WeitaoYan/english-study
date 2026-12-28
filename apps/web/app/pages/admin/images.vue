@@ -79,38 +79,72 @@ const tabs: Array<{ key: TabKey; label: string }> = [
   { key: 'missing', label: '缺少图片' },
 ]
 
-interface UnitOption {
+interface TextbookOption {
   id: string
-  textbookId: string
-  unitNo: number
-  unitName: string
-  textbookName: string
+  version: string
   grade: string
   semester: string
 }
 
-const units = ref<UnitOption[]>([])
-const selectedUnitId = ref('')
-const unitsByTextbook = computed(() => {
-  const groups = new Map<string, UnitOption[]>()
-  for (const unit of units.value) {
-    const list = groups.get(unit.textbookName) || []
-    list.push(unit)
-    groups.set(unit.textbookName, list)
-  }
-  return [...groups.entries()]
-})
-const selectedUnitName = computed(() => {
-  const unit = units.value.find((u) => u.id === selectedUnitId.value)
-  return unit ? `${unit.textbookName} · ${unit.unitName}` : '全部单元'
+// 过滤分组：出版社 + 年级 + 上下册，选项从现有课本实际组合生成，空表示不限。
+const textbooks = ref<TextbookOption[]>([])
+const selectedVersion = ref('')
+const selectedGrade = ref('')
+const selectedSemester = ref('')
+
+const GRADE_ORDER = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '七年级', '八年级', '九年级']
+const SEMESTER_ORDER = ['上册', '下册']
+
+function distinctSorted(values: string[], order: string[] = []) {
+  return [...new Set(values)].sort((a, b) => {
+    const ia = order.indexOf(a)
+    const ib = order.indexOf(b)
+    if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+    return a.localeCompare(b, 'zh')
+  })
+}
+
+// 级联选项：已选维度收窄其余维度的可选值，只列真实存在的组合。
+const versionOptions = computed(() => distinctSorted(
+  textbooks.value
+    .filter((t) => (!selectedGrade.value || t.grade === selectedGrade.value)
+      && (!selectedSemester.value || t.semester === selectedSemester.value))
+    .map((t) => t.version),
+))
+const gradeOptions = computed(() => distinctSorted(
+  textbooks.value
+    .filter((t) => (!selectedVersion.value || t.version === selectedVersion.value)
+      && (!selectedSemester.value || t.semester === selectedSemester.value))
+    .map((t) => t.grade),
+  GRADE_ORDER,
+))
+const semesterOptions = computed(() => distinctSorted(
+  textbooks.value
+    .filter((t) => (!selectedVersion.value || t.version === selectedVersion.value)
+      && (!selectedGrade.value || t.grade === selectedGrade.value))
+    .map((t) => t.semester),
+  SEMESTER_ORDER,
+))
+
+const hasFilter = computed(() => Boolean(selectedVersion.value || selectedGrade.value || selectedSemester.value))
+const filterLabel = computed(() => {
+  const parts = [selectedVersion.value, selectedGrade.value, selectedSemester.value].filter(Boolean)
+  return parts.length ? parts.join(' · ') : '全部课本'
 })
 
-async function loadUnits() {
+function clearFilter() {
+  selectedVersion.value = ''
+  selectedGrade.value = ''
+  selectedSemester.value = ''
+  load()
+}
+
+async function loadTextbooks() {
   try {
-    const result = await api.get<{ data: UnitOption[] }>('/admin/units')
-    units.value = result.data
+    const result = await api.get<{ data: TextbookOption[] }>('/admin/textbooks')
+    textbooks.value = result.data
   } catch {
-    // 单元筛选加载失败不阻塞列表
+    // 课本筛选加载失败不阻塞列表
   }
 }
 
@@ -136,13 +170,17 @@ async function load() {
   loading.value = true
   selectedIds.value = []
   try {
+    const filterQuery: Record<string, string> = {}
+    if (selectedVersion.value) filterQuery.version = selectedVersion.value
+    if (selectedGrade.value) filterQuery.grade = selectedGrade.value
+    if (selectedSemester.value) filterQuery.semester = selectedSemester.value
     if (activeTab.value === 'missing') {
-      const result = await api.get<{ data: MissingRow[] }>('/admin/images/missing')
+      const result = await api.get<{ data: MissingRow[] }>('/admin/images/missing', { query: filterQuery })
       missing.value = result.data
     } else {
-      const query: Record<string, string> = { status: activeTab.value }
-      if (selectedUnitId.value) query.unitId = selectedUnitId.value
-      const result = await api.get<{ data: ImageRow[] }>('/admin/images', { query })
+      const result = await api.get<{ data: ImageRow[] }>('/admin/images', {
+        query: { status: activeTab.value, ...filterQuery },
+      })
       images.value = result.data
     }
   } catch (error) {
@@ -297,7 +335,7 @@ async function submitUpload() {
 }
 
 onMounted(() => {
-  loadUnits()
+  loadTextbooks()
   load()
 })
 </script>
@@ -326,6 +364,25 @@ onMounted(() => {
         @click="changeTab(tab.key)"
       >
         {{ tab.label }}
+      </button>
+    </div>
+
+    <div class="mt-3 grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:items-center">
+      <select v-model="selectedVersion" class="input min-w-0 sm:w-44" aria-label="出版社" @change="load()">
+        <option value="">全部出版社</option>
+        <option v-for="version in versionOptions" :key="version" :value="version">{{ version }}</option>
+      </select>
+      <select v-model="selectedGrade" class="input min-w-0 sm:w-32" aria-label="年级" @change="load()">
+        <option value="">全部年级</option>
+        <option v-for="grade in gradeOptions" :key="grade" :value="grade">{{ grade }}</option>
+      </select>
+      <select v-model="selectedSemester" class="input min-w-0 sm:w-28" aria-label="上下册" @change="load()">
+        <option value="">上下册</option>
+        <option v-for="semester in semesterOptions" :key="semester" :value="semester">{{ semester }}</option>
+      </select>
+      <button v-if="hasFilter" class="btn-ghost btn-sm col-span-3 justify-self-start sm:col-span-1" @click="clearFilter">
+        <X :size="13" />
+        清除筛选（{{ filterLabel }}）
       </button>
     </div>
 
@@ -377,18 +434,8 @@ onMounted(() => {
           <span class="text-[11px] text-muted">{{ images.length }} 张</span>
         </div>
 
-        <div class="mt-3 flex flex-wrap items-center gap-2">
-          <div class="w-full sm:w-72">
-            <select v-model="selectedUnitId" class="input" @change="load()">
-              <option value="">全部单元</option>
-              <optgroup v-for="[textbookName, textbookUnits] in unitsByTextbook" :key="textbookName" :label="textbookName">
-                <option v-for="unit in textbookUnits" :key="unit.id" :value="unit.id">
-                  {{ unit.unitName }}
-                </option>
-              </optgroup>
-            </select>
-          </div>
-          <template v-if="activeTab === 'pending' && images.length">
+        <div v-if="activeTab === 'pending' && images.length" class="mt-3 flex flex-wrap items-center gap-2">
+          <template>
             <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-soft">
               <input type="checkbox" :checked="allSelected" class="size-4 accent-forest" @change="toggleSelectAll">
               全选
@@ -519,12 +566,12 @@ onMounted(() => {
     >
       <div class="space-y-4">
         <p class="text-sm leading-relaxed text-ink">
-          将{{ batchStatus === 'approved' ? '通过' : '驳回' }}「{{ selectedUnitName }}」的
+          将{{ batchStatus === 'approved' ? '通过' : '驳回' }}「{{ filterLabel }}」的
           <span class="font-medium">{{ batchIds.length }}</span> 张待审核图片。
         </p>
         <div>
           <label class="label" for="batch-note">审核备注（可选）</label>
-          <textarea id="batch-note" v-model="batchNote" class="input min-h-[88px] resize-y" maxlength="300" placeholder="例如：本单元图片已核对" />
+          <textarea id="batch-note" v-model="batchNote" class="input min-h-[88px] resize-y" maxlength="300" placeholder="例如：本批图片已核对" />
         </div>
       </div>
       <template #footer>

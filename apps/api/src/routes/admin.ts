@@ -776,17 +776,42 @@ admin.post('/words/import', async (c) => {
   return c.json({ imported, linked, errors })
 })
 
+// 图片审核按课本过滤：出版社（textbook.version）+ 年级（grade）+ 上下册（semester），
+// 三个维度可任意组合，空表示不限。词挂多本课本时命中任一即出现，EXISTS 保证一图一行不重复。
+function textbookFilter(c: { req: { query: (key: string) => string | undefined } }, wordIdExpr: string) {
+  const conditions: string[] = []
+  const binds: unknown[] = []
+  for (const [param, column] of [['version', 't.version'], ['grade', 't.grade'], ['semester', 't.semester']] as const) {
+    const value = c.req.query(param) || ''
+    if (value) {
+      conditions.push(`${column} = ?`)
+      binds.push(value)
+    }
+  }
+  if (!conditions.length) return { clause: '', binds }
+  return {
+    clause: `AND EXISTS (
+       SELECT 1 FROM unit_word uw
+       JOIN unit u ON u.id = uw.unit_id
+       JOIN textbook t ON t.id = u.textbook_id
+       WHERE uw.word_id = ${wordIdExpr} AND uw.enabled = 1 AND ${conditions.join(' AND ')}
+     )`,
+    binds,
+  }
+}
+
 admin.get('/images', async (c) => {
   const status = c.req.query('status') || 'pending'
   const unitId = c.req.query('unitId') || ''
   const joinUnit = unitId
     ? 'JOIN unit_word uw ON uw.word_id = wi.word_id AND uw.unit_id = ? AND uw.enabled = 1'
     : ''
-  const binds: unknown[] = unitId ? [unitId, status] : [status]
+  const filter = textbookFilter(c, 'wi.word_id')
+  const binds: unknown[] = [...(unitId ? [unitId] : []), status, ...filter.binds]
   const { results } = await c.env.DB.prepare(
     `SELECT wi.*, w.spelling, w.chinese_def
      FROM word_image wi JOIN word w ON w.id = wi.word_id ${joinUnit}
-     WHERE wi.status = ? ORDER BY wi.created_at DESC LIMIT 200`,
+     WHERE wi.status = ? ${filter.clause} ORDER BY wi.created_at DESC LIMIT 200`,
   ).bind(...binds).all<Record<string, unknown>>()
   return c.json({
     data: (results || []).map((row) => ({
@@ -810,6 +835,7 @@ admin.get('/images', async (c) => {
 })
 
 admin.get('/images/missing', async (c) => {
+  const filter = textbookFilter(c, 'w.id')
   const { results } = await c.env.DB.prepare(
     `SELECT w.id, w.spelling, w.chinese_def, w.phonetic,
        (SELECT wi.status FROM word_image wi WHERE wi.word_id = w.id
@@ -818,9 +844,9 @@ admin.get('/images/missing', async (c) => {
      FROM word w
      WHERE w.enabled = 1 AND NOT EXISTS (
        SELECT 1 FROM word_image wi WHERE wi.word_id = w.id AND wi.status = 'approved'
-     )
+     ) ${filter.clause}
      ORDER BY w.has_image ASC, w.spelling LIMIT 200`,
-  ).all<Record<string, unknown>>()
+  ).bind(...filter.binds).all<Record<string, unknown>>()
   return c.json({
     data: (results || []).map((row) => ({
       id: row.id,

@@ -58,6 +58,8 @@ onMounted(load)
       </template>
     </PageHeader>
 
+    <AccountSecurity />
+
     <LoadingBlock v-if="loading" :lines="7" label="正在汇总平台数据" />
 
     <template v-else-if="data">

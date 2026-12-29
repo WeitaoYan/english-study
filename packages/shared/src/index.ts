@@ -28,6 +28,8 @@ export interface UserSummary {
   nickname: string
   /** 家长创建的孩子账号没有邮箱，email 为 null，且没有直接登录方式。 */
   email: string | null
+  /** 邮箱是否已认证；未认证不影响使用，但不能自助找回密码。 */
+  emailVerified?: boolean
   enabled: boolean
   /** 家长切换到孩子视角时才有值：切回家长身份必须验证该家长的密码。 */
   switchedFromParent?: { id: string; nickname: string } | null

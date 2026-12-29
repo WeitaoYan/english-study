@@ -123,7 +123,10 @@ async function submit() {
             >
           </div>
           <div>
-            <label class="label" for="password">密码</label>
+            <div class="flex items-center justify-between">
+              <label class="label" for="password">密码</label>
+              <NuxtLink to="/forgot-password" class="text-xs font-medium text-forest underline-offset-2 hover:underline">忘记密码</NuxtLink>
+            </div>
             <input
               id="password"
               v-model="password"

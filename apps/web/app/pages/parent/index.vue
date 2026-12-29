@@ -140,6 +140,9 @@ onMounted(load)
       </template>
     </PageHeader>
 
+
+    <AccountSecurity />
+
     <section
       v-if="membership"
       class="mb-6 flex items-start gap-3 rounded-2xl border px-4 py-4"
@@ -383,6 +386,7 @@ onMounted(load)
         </button>
       </template>
     </Modal>
+
 
   </div>
 </template>

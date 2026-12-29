@@ -11,6 +11,7 @@ import {
   setAuthCookie,
   verifyPassword,
 } from '../lib/auth'
+import { consumeEmailToken, issueEmailToken } from '../lib/email'
 import { INVITE_REWARD_DAYS, normalizeInviteCode } from '../lib/invite'
 import { extendExpiry, TRIAL_DAYS, trialExpiry } from '../lib/membership'
 import { uuid, nowIso } from '../lib/utils'
@@ -23,6 +24,7 @@ function publicUser(user: UserRow, switchedFromParent: { id: string; nickname: s
     role: user.role,
     nickname: user.nickname,
     email: user.email,
+    emailVerified: Boolean(user.email_verified_at),
     enabled: Boolean(user.enabled),
     switchedFromParent,
   }
@@ -142,9 +144,130 @@ auth.post('/register', async (c) => {
   }
   const user = await c.env.DB.prepare('SELECT * FROM user WHERE id = ?').bind(id).first<UserRow>()
   if (!user) return c.json({ error: '注册失败，请稍后再试' }, 500)
+  // 注册后自动发一封认证邮件：认证不强制，但只有认证过的邮箱才能自助找回密码。
+  // 发信失败不阻塞注册，家长首页横幅会提醒，可手动重发。
+  let verificationEmailSent = false
+  try {
+    verificationEmailSent = (await issueEmailToken(
+      c.env,
+      { id: user.id, email: body.email, nickname: body.nickname },
+      'verify',
+    )) === 'sent'
+  } catch (error) {
+    console.error('[auth] 注册认证邮件发送异常', error)
+  }
   const token = await issueToken(c.env, user)
   setAuthCookie(c, c.env, token)
-  return c.json({ user: publicUser(user), token }, 201)
+  return c.json({ user: publicUser(user), token, verificationEmailSent }, 201)
+})
+
+// 邮箱认证（不强制）：家长/管理员登录后可发认证邮件；孩子账号无邮箱不涉及。
+// 只有认证过的邮箱才能走下面的自助找回密码。
+auth.post('/send-verification', requireAuth, requireRole('parent', 'admin'), async (c) => {
+  const current = c.get('user')
+  if (current.switchedFromParent) return c.json({ error: '请先切回家长身份' }, 403)
+  if (!current.email) return c.json({ error: '当前账号没有邮箱' }, 400)
+  if (current.emailVerified) return c.json({ ok: true, alreadyVerified: true })
+  const result = await issueEmailToken(
+    c.env,
+    { id: current.id, email: current.email, nickname: current.nickname },
+    'verify',
+  )
+  if (result === 'rate_limited') {
+    return c.json({ error: '认证邮件发送太频繁，请 1 小时后再试' }, 429)
+  }
+  if (result === 'send_failed') {
+    return c.json({ error: '认证邮件发送失败，请稍后再试' }, 502)
+  }
+  return c.json({ ok: true })
+})
+
+auth.post('/verify-email', async (c) => {
+  const body = await parseBody(c, z.object({ token: z.string().min(1).max(200) }))
+  const userId = await consumeEmailToken(c.env, 'verify', body.token)
+  if (!userId) {
+    return c.json({ error: '认证链接无效或已过期，请登录后重新发送认证邮件' }, 400)
+  }
+  await c.env.DB.prepare(
+    'UPDATE user SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?',
+  ).bind(nowIso(), userId).run()
+  return c.json({ ok: true })
+})
+
+// 密码找回：邮箱已认证才发重置链接。未认证明确提示先认证（用户口径）；
+// 邮箱不存在时给同一提示，不泄露账号是否存在。
+auth.post('/forgot-password', async (c) => {
+  const body = await parseBody(c, z.object({
+    email: z.string().trim().toLowerCase().email('请输入正确的邮箱'),
+  }))
+  const user = await c.env.DB.prepare(
+    'SELECT id, nickname, email, email_verified_at, enabled, role FROM user WHERE lower(email) = lower(?)',
+  ).bind(body.email).first<{
+    id: string
+    nickname: string
+    email: string
+    email_verified_at: string | null
+    enabled: number
+    role: string
+  }>()
+  if (!user || !user.enabled || user.role === 'student' || !user.email_verified_at) {
+    return c.json({ error: '该邮箱尚未认证，无法自助找回密码，请联系管理员' }, 400)
+  }
+  const result = await issueEmailToken(
+    c.env,
+    { id: user.id, email: user.email, nickname: user.nickname },
+    'reset',
+  )
+  if (result === 'rate_limited') {
+    return c.json({ error: '找回请求太频繁，请 1 小时后再试' }, 429)
+  }
+  if (result === 'send_failed') {
+    return c.json({ error: '找回邮件发送失败，请稍后再试' }, 502)
+  }
+  return c.json({ ok: true })
+})
+
+auth.post('/reset-password', async (c) => {
+  const body = await parseBody(c, z.object({
+    token: z.string().min(1).max(200),
+    password: z.string().min(6, '密码至少 6 位').max(100),
+  }))
+  const userId = await consumeEmailToken(c.env, 'reset', body.token)
+  if (!userId) {
+    return c.json({ error: '找回链接无效或已过期，请重新申请找回密码' }, 400)
+  }
+  const now = nowIso()
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE user SET password_hash = ? WHERE id = ?')
+      .bind(await hashPassword(body.password), userId),
+    // 同一用户其他未用找回令牌一并失效，避免旧链接还能再改一次。
+    c.env.DB.prepare(
+      "UPDATE email_token SET used_at = ? WHERE user_id = ? AND type = 'reset' AND used_at IS NULL",
+    ).bind(now, userId),
+  ])
+  return c.json({ ok: true })
+})
+
+// 登录用户修改密码：家长/管理员校验当前密码后改；孩子账号无独立密码不涉及。
+auth.post('/change-password', requireAuth, requireRole('parent', 'admin'), async (c) => {
+  const current = c.get('user')
+  if (current.switchedFromParent) return c.json({ error: '请先切回家长身份' }, 403)
+  const body = await parseBody(c, z.object({
+    currentPassword: z.string().min(1, '请输入当前密码'),
+    newPassword: z.string().min(6, '新密码至少 6 位').max(100),
+  }))
+  const user = await c.env.DB.prepare('SELECT password_hash FROM user WHERE id = ?')
+    .bind(current.id).first<{ password_hash: string }>()
+  if (!user) return c.json({ error: '账号不可用，请联系管理员' }, 403)
+  const valid = await verifyPassword(body.currentPassword, user.password_hash)
+  if (!valid) {
+    // 简单限速：失败延迟返回，拖慢在线猜测；已登录态本身是主要防线，不做锁死。
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    return c.json({ error: '当前密码不正确' }, 401)
+  }
+  await c.env.DB.prepare('UPDATE user SET password_hash = ? WHERE id = ?')
+    .bind(await hashPassword(body.newPassword), current.id).run()
+  return c.json({ ok: true })
 })
 
 // 家长切换到孩子视角：只能切自己家庭里当前启用的孩子。切过去后令牌角色就是学生，

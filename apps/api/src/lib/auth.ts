@@ -122,12 +122,13 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const sub = typeof payload.sub === 'string' ? payload.sub : ''
   if (!sub) throw new HTTPException(401, { message: '登录状态无效' })
   const user = await c.env.DB.prepare(
-    'SELECT id, role, nickname, email, enabled FROM user WHERE id = ?',
+    'SELECT id, role, nickname, email, email_verified_at, enabled FROM user WHERE id = ?',
   ).bind(sub).first<{
     id: string
     role: 'student' | 'parent' | 'admin'
     nickname: string
     email: string | null
+    email_verified_at: string | null
     enabled: number
   }>()
   if (!user || !user.enabled) throw new HTTPException(403, { message: '账号不可用，请联系管理员' })
@@ -162,6 +163,7 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     role: user.role,
     nickname: user.nickname,
     email: user.email,
+    emailVerified: Boolean(user.email_verified_at),
     enabled: Boolean(user.enabled),
     switchedFromParent,
   })

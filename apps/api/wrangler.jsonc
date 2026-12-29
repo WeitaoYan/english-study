@@ -26,6 +26,9 @@
       "bucket_name": "english-study-images"
     }
   ],
+  "services": [
+    { "binding": "MAIL", "service": "ikber-mail" }
+  ],
   "ai": {
     "binding": "AI"
   },

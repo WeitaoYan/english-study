@@ -5,6 +5,9 @@ export default defineNuxtRouteMiddleware(async (to) => {
     await auth.fetchMe()
   }
 
+  // 邮箱认证/找回密码页未登录也能打开（链接从邮件里点进来）。
+  if (['/verify-email', '/forgot-password', '/reset-password'].includes(to.path)) return
+
   if (to.path === '/login' || to.path === '/register') {
     if (auth.user.value) {
       return navigateTo(auth.home.value)

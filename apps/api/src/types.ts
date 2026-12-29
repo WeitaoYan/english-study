@@ -10,6 +10,9 @@ export interface Env {
   CORS_ORIGINS?: string
   AI_MODEL?: string
   MELO_TTS_TOKEN?: string
+  MAIL_SEND_TOKEN?: string
+  MAIL?: Fetcher
+  WEB_ORIGIN?: string
 }
 
 export interface AuthUser {
@@ -17,6 +20,7 @@ export interface AuthUser {
   role: Role
   nickname: string
   email: string | null
+  emailVerified: boolean
   enabled: boolean
   switchedFromParent?: { id: string; nickname: string } | null
 }
@@ -35,6 +39,7 @@ export interface UserRow {
   email: string | null
   password_hash: string
   parent_id: string | null
+  email_verified_at: string | null
   enabled: number
   created_at: string
 }

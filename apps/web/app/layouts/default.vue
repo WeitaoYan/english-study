@@ -17,6 +17,7 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
   Ticket,
@@ -67,6 +68,7 @@ interface NavItem {
 const studentNav: NavItem[] = [
   { label: '选课本', to: '/student', icon: BookOpen, exact: true },
   { label: '今日复习', to: '/student/review', icon: RefreshCw },
+  { label: '查单词', to: '/student/search', icon: Search },
   { label: '我的进度', to: '/student/progress', icon: BarChart3 },
   { label: '奖励进度', to: '/student/rewards', icon: Gift },
 ]

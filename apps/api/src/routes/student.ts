@@ -271,6 +271,46 @@ student.get('/dashboard', async (c) => {
   })
 })
 
+// 查单词（D1 节约口径）：不做服务端逐字搜索。首次进入拉一次轻量词索引
+// （id+拼写+中文释义，启用词约 2265 条），前端本地缓存 7 天、搜索过滤
+// 全在本地零 D1；点开详情才按 id 查一条。索引全表扫约 2265 rows_read，
+// Worker 内存缓存 1 小时多用户共享摊薄（每 isolate 每小时至多扫一次）。
+let wordIndexCache: { at: number; words: { id: string; spelling: string; chineseDef: string }[] } | null = null
+student.get('/words/index', async (c) => {
+  const now = Date.now()
+  if (!wordIndexCache || now - wordIndexCache.at > 3600_000) {
+    const { results } = await c.env.DB.prepare(
+      `SELECT id, spelling, chinese_def FROM word WHERE enabled = 1 ORDER BY spelling_lower`,
+    ).all<{ id: string; spelling: string; chinese_def: string }>()
+    wordIndexCache = {
+      at: now,
+      words: (results || []).map((row) => ({ id: row.id, spelling: row.spelling, chineseDef: row.chinese_def })),
+    }
+  }
+  return c.json({ data: wordIndexCache.words })
+})
+
+// 单词详情：主键查一条 + 已批准图/音频子查询，个位数 rows_read。
+// audio_url 是 /api/audio/:wordId 直链，播放时该接口查 1 行 word_audio 后读 R2。
+student.get('/words/:id', async (c) => {
+  const row = await c.env.DB.prepare(
+    `SELECT w.id, w.spelling, w.phonetic, w.pos, w.chinese_def, w.english_def,
+            w.difficulty, w.has_image, w.image_id, w.enabled, w.examples, w.collocations,
+            (SELECT wi.image_url FROM word_image wi
+              WHERE wi.word_id = w.id AND wi.status = 'approved'
+              ORDER BY wi.created_at DESC LIMIT 1) AS image_url,
+            (SELECT wi.attribution FROM word_image wi
+              WHERE wi.word_id = w.id AND wi.status = 'approved'
+              ORDER BY wi.created_at DESC LIMIT 1) AS image_attribution,
+            (SELECT wa.audio_url FROM word_audio wa
+              WHERE wa.word_id = w.id AND wa.status = 'approved'
+              ORDER BY wa.created_at DESC LIMIT 1) AS audio_url
+     FROM word w WHERE w.id = ? AND w.enabled = 1`,
+  ).bind(c.req.param('id')).first<WordRow>()
+  if (!row) return c.json({ error: '单词不存在' }, 404)
+  return c.json({ data: mapWord(row) })
+})
+
 student.get('/textbooks', async (c) => {
   return c.json({ data: await getTextbookProgress(c.env, c.get('user').id) })
 })

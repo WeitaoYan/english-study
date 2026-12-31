@@ -100,21 +100,47 @@ interface LetterSlot { char: string; blank: boolean; blankIndex: number }
 // 解析失败（人工题 stem 不是打码格式）时返回 null，走回原来的整词输入框。
 const letterSlots = computed<LetterSlot[] | null>(() => {
   if (current.value?.type !== 'letter_fill' || !current.value.stem) return null
-  const tokens = current.value.stem.split(' ')
-  if (!tokens.length) return null
+  // 后端 maskSpelling 把拼写逐字用空格连接（e _ _ _ y），带空格的短语
+  // （every day）里空格本身也是一个字符，与分隔空格叠成三连空格，
+  // 不能按空格 split（会切出空 token）。按位置解析：偶数位是字符
+  // （字母/_/连字符/撇号/括号/空格间隔），奇数位必须是分隔空格；
+  // 不符合这个格式的是人工题 stem，回落整词输入框。
+  const stem = current.value.stem
+  if (stem.length % 2 === 0) return null
   let blankIndex = 0
   const slots: LetterSlot[] = []
-  for (const token of tokens) {
+  for (let i = 0; i < stem.length; i += 1) {
+    if (i % 2 === 1) {
+      if (stem[i] !== ' ') return null
+      continue
+    }
+    const token = stem[i]!
     if (token === '_') {
       slots.push({ char: '', blank: true, blankIndex })
       blankIndex += 1
-    } else if (token.length === 1) {
-      slots.push({ char: token, blank: false, blankIndex: -1 })
     } else {
-      return null
+      slots.push({ char: token, blank: false, blankIndex: -1 })
     }
   }
   return slots.some((slot) => slot.blank) ? slots : null
+})
+// 按空格把格子分成单词组：组内不折行、组间可折；格子尺寸按最长组
+// 自适应缩小（CSS --slot 用容器宽度 cqw 计算），长词在手机上一行放下。
+const letterGroups = computed<LetterSlot[][]>(() => {
+  if (!letterSlots.value) return []
+  const groups: LetterSlot[][] = [[]]
+  for (const slot of letterSlots.value) {
+    if (slot.char === ' ' && !slot.blank) groups.push([])
+    else groups[groups.length - 1]!.push(slot)
+  }
+  return groups.filter((group) => group.length)
+})
+const maxGroupLength = computed(() => Math.max(1, ...letterGroups.value.map((group) => group.length)))
+// 总长不长（≤11 格）时按总长算格子、整词/短语一行放下（every day）；
+// 更长的短语按最长组算、组间折行（Chinese New Year），格子不至于太小。
+const slotCount = computed(() => {
+  const total = letterGroups.value.reduce((sum, group) => sum + group.length, 0)
+  return total <= 11 ? total + (letterGroups.value.length - 1) * 0.5 : maxGroupLength.value
 })
 const blankCount = computed(() => letterSlots.value?.filter((slot) => slot.blank).length ?? 0)
 const fillComplete = computed(() => {
@@ -705,11 +731,20 @@ onMounted(start)
 
           <div v-else-if="letterSlots" class="mt-6">
             <p class="label text-center">在空里填字母</p>
-            <div ref="fillBox" class="flex flex-wrap items-start justify-center gap-1.5 sm:gap-2">
-              <template v-for="(slot, slotIndex) in letterSlots" :key="slotIndex">
+            <div
+              ref="fillBox"
+              class="flex flex-wrap items-start justify-center gap-x-4 gap-y-2 [container-type:inline-size]"
+              :style="{ '--slot-n': slotCount }"
+            >
+              <div
+                v-for="(group, groupIndex) in letterGroups"
+                :key="groupIndex"
+                class="flex flex-nowrap items-start gap-1 [--slot:max(1rem,min(3rem,calc(100cqw/var(--slot-n)-0.25rem)))] sm:gap-1.5 sm:[--slot:max(1rem,min(3rem,calc(100cqw/var(--slot-n)-0.375rem)))]"
+              >
+                <template v-for="(slot, slotIndex) in group" :key="slotIndex">
                 <span
                   v-if="!slot.blank"
-                  class="grid size-11 place-items-center font-mono text-2xl font-medium text-ink sm:size-12"
+                  class="grid h-[var(--slot)] w-[var(--slot)] place-items-center font-mono text-[calc(var(--slot)*0.55)] font-medium text-ink"
                 >{{ slot.char }}</span>
                 <input
                   v-else
@@ -717,7 +752,7 @@ onMounted(start)
                   :data-blank-index="slot.blankIndex"
                   :disabled="Boolean(result) || submitting"
                   :autofocus="slot.blankIndex === 0"
-                  class="size-11 rounded-xl border text-center font-mono text-2xl outline-none transition sm:size-12"
+                  class="h-[var(--slot)] w-[var(--slot)] rounded-[calc(var(--slot)*0.28)] border text-center font-mono text-[calc(var(--slot)*0.55)] outline-none transition"
                   :class="result
                     ? (result.isCorrect ? 'border-forest/40 bg-forest-soft text-forest-deep' : 'border-danger/30 bg-danger-soft text-danger')
                     : 'border-line-strong bg-white focus:border-forest/50 focus:ring-2 focus:ring-forest/20'"
@@ -730,7 +765,8 @@ onMounted(start)
                   @keydown="onFillKeydown(slot.blankIndex, $event)"
                   @paste="onFillPaste"
                 >
-              </template>
+                </template>
+              </div>
             </div>
             <div v-if="!result" class="mt-4 flex justify-center">
               <button

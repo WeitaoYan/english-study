@@ -941,7 +941,7 @@ student.post('/practice/answer', async (c) => {
   const maskedCollocation = type === 'collocation_choice'
     ? maskWordInPhrase(correctAnswer, planned.wordSpelling)
     : null
-  // 句子填空等价写法（every day/everyday、mum/mom，见 shared）：
+  // 句子填空等价写法（every day/everyday、mum/mom、colour/color、favourite/favorite，见 shared）：
   // 人工题正确答案是这几词之一时同样适用（按 correctAnswer 形态匹配，
   // 与自动/人工无关）；返回给前端的 correctAnswer 仍是词条原样。
   const acceptedAnswers = type === 'sentence_fill'

@@ -349,7 +349,7 @@ function localVerdict(value: string): { isCorrect: boolean; correctAnswer: strin
   const expected = question.type === 'sentence_fill' && question.stem && /^[\s"'“”‘’(\[]*_{3,}/.test(question.stem)
     ? capitalizeFirst(question.wordSpelling)
     : question.wordSpelling
-  // 句子填空等价写法（every day/everyday、mum/mom）与后端同一份逻辑。
+  // 句子填空等价写法（every day/everyday、mum/mom、colour/color、favourite/favorite）与后端同一份逻辑。
   const accepted = question.type === 'sentence_fill'
     ? sentenceFillAcceptedAnswers(expected)
     : [expected]

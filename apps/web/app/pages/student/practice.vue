@@ -18,7 +18,7 @@ import type {
   PracticeSummary,
   QuestionPayload,
 } from '@english-study/shared'
-import { formatDuration } from '@english-study/shared'
+import { formatDuration, sentenceFillAcceptedAnswers } from '@english-study/shared'
 
 const route = useRoute()
 const api = useApi()
@@ -349,11 +349,16 @@ function localVerdict(value: string): { isCorrect: boolean; correctAnswer: strin
   const expected = question.type === 'sentence_fill' && question.stem && /^[\s"'“”‘’(\[]*_{3,}/.test(question.stem)
     ? capitalizeFirst(question.wordSpelling)
     : question.wordSpelling
-  const isCorrect = normalize(value) === normalize(expected)
+  // 句子填空等价写法（every day/everyday、mum/mom）与后端同一份逻辑。
+  const accepted = question.type === 'sentence_fill'
+    ? sentenceFillAcceptedAnswers(expected)
+    : [expected]
+  const isCorrect = accepted.some((item) => normalize(value) === normalize(item))
   return {
     isCorrect,
     correctAnswer: expected,
-    caseOnlyWrong: !isCorrect && normalize(value).toLowerCase() === normalize(expected).toLowerCase(),
+    caseOnlyWrong: !isCorrect
+      && accepted.some((item) => normalize(value).toLowerCase() === normalize(item).toLowerCase()),
   }
 }
 

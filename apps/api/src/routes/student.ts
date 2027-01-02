@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { QUESTION_TYPE_LABELS, type QuestionPayload, type QuestionType, type ReviewWord } from '@english-study/shared'
+import { QUESTION_TYPE_LABELS, sentenceFillAcceptedAnswers, type QuestionPayload, type QuestionType, type ReviewWord } from '@english-study/shared'
 import type { AppEnv, MasteryRow, WordRow } from '../types'
 import { requireAuth, requireRole } from '../lib/auth'
 import { parseBody } from '../lib/http'
@@ -941,12 +941,23 @@ student.post('/practice/answer', async (c) => {
   const maskedCollocation = type === 'collocation_choice'
     ? maskWordInPhrase(correctAnswer, planned.wordSpelling)
     : null
-  const isCorrect = normalizeAnswer(body.answer) === normalizeAnswer(correctAnswer)
+  // 句子填空等价写法（every day/everyday、mum/mom，见 shared）：
+  // 人工题正确答案是这几词之一时同样适用（按 correctAnswer 形态匹配，
+  // 与自动/人工无关）；返回给前端的 correctAnswer 仍是词条原样。
+  const acceptedAnswers = type === 'sentence_fill'
+    ? sentenceFillAcceptedAnswers(correctAnswer)
+    : [correctAnswer]
+  const isCorrect = acceptedAnswers.some(
+    (accepted) => normalizeAnswer(body.answer) === normalizeAnswer(accepted),
+  )
     || (maskedCollocation !== null
       && normalizeAnswer(body.answer) === normalizeAnswer(maskedCollocation))
-  // 答错且只是大小写不同：前端点明大小写问题。
+  // 答错且只是大小写不同：前端点明大小写问题。等价写法同样比
+  // （如句首填 every day、句中填 Every Day 都算只错大小写）。
   const caseOnlyWrong = !isCorrect && (
-    normalizeAnswer(body.answer).toLowerCase() === normalizeAnswer(correctAnswer).toLowerCase()
+    acceptedAnswers.some(
+      (accepted) => normalizeAnswer(body.answer).toLowerCase() === normalizeAnswer(accepted).toLowerCase(),
+    )
     || (maskedCollocation !== null
       && normalizeAnswer(body.answer).toLowerCase() === normalizeAnswer(maskedCollocation).toLowerCase())
   )

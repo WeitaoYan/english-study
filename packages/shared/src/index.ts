@@ -638,6 +638,34 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   collocation_choice: '搭配选择',
 }
 
+/**
+ * 句子填空等价写法（2027-01-02 用户定）：every day / everyday、
+ * mum / mom 两对互判对，词条（或人工题正确答案）是哪种、填另一种
+ * 都算对。入参须是已按句首规则定好大小写的正确答案，只认规范形式，
+ * 大小写严格规则对两种写法一视同仁：句首 Every day / Everyday、
+ * Mum / Mom 都对，小写开头仍错；句中 every day / everyday、
+ * mum / mom 都对，Every Day 类仍错。不要泛化成去空格或英美拼写
+ * 判题（playfootball、color 填进 colour 题之类仍判错），其他题型
+ * 不适用。返回可接受答案列表（含原样），前后端判题共用同一份，
+ * 避免漂移。注：mom 不在词库、只有 mum 词条（例句句首 Mum），
+ * 等价表按正确答案形态匹配，与词条是否存在无关。
+ */
+export function sentenceFillAcceptedAnswers(correctAnswer: string): string[] {
+  const normalized = correctAnswer.trim().replace(/\s+/g, ' ')
+  const variants: Record<string, string> = {
+    'every day': 'everyday',
+    'Every day': 'Everyday',
+    everyday: 'every day',
+    Everyday: 'Every day',
+    mum: 'mom',
+    Mum: 'Mom',
+    mom: 'mum',
+    Mom: 'Mum',
+  }
+  const variant = variants[normalized]
+  return variant ? [normalized, variant] : [correctAnswer]
+}
+
 export type QuestionAbility = 'listening' | 'spelling' | 'meaning'
 
 /**
